@@ -80,7 +80,8 @@ struct App {
     provider: &'static Provider,
     /// Given to the brain this tray starts and to each request it runs, so
     /// the brain treats those sessions as its owner (Drive consent counts).
-    /// Kept in memory only, never in the tray's own environment or on disk.
+    /// New for every brain start; kept in memory only, never in the tray's own
+    /// environment or on disk. Empty until the tray starts a brain.
     owner_token: String,
 }
 
@@ -126,7 +127,6 @@ pub fn run(args: TrayArgs) -> Result<(), String> {
         RegisterHotKey(Some(hwnd), HOTKEY_ID, MOD_CONTROL | MOD_NOREPEAT, VK_SPACE.0 as u32).map_err(|e| {
             format!("Ctrl+Space is taken by another program (or another Freefall tray is running): {e}")
         })?;
-        let owner_token = new_owner_token()?;
         let provider = args
             .provider
             .unwrap_or_else(|| providers::chosen(saved_provider().as_deref()));
@@ -139,7 +139,7 @@ pub fn run(args: TrayArgs) -> Result<(), String> {
             recorder: None,
             done: Arc::new(Mutex::new(None)),
             brain: None,
-            owner_token,
+            owner_token: String::new(),
             provider,
         };
         icon(&app, NIM_ADD, None);
@@ -247,6 +247,10 @@ fn start_brain(app: &mut App) -> Option<String> {
     {
         Some((Some(a), b)) => (Stdio::from(a), Stdio::from(b)),
         _ => (Stdio::null(), Stdio::null()),
+    };
+    app.owner_token = match new_owner_token() {
+        Ok(token) => token,
+        Err(e) => return Some(format!("The brain did not start: {e}")),
     };
     let mut cmd = Command::new(&python);
     cmd.env(OWNER_TOKEN_ENV, &app.owner_token);
