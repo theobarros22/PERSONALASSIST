@@ -757,3 +757,109 @@ fn stop_cuts_a_wait_short_and_drops_what_follows() {
     let once = ["key_down shift", "key_up shift"];
     assert_eq!(posted, [once, once].concat(), "never `press a`");
 }
+
+// ------------------------------------------------------------ consent UI
+
+fn with_consent(
+    c: &mut Client<MemTransport>,
+    drive: bool,
+    answers: &[bool],
+) -> std::rc::Rc<std::cell::RefCell<Vec<String>>> {
+    let ui = freefall_client_core::consent::Scripted {
+        drive,
+        answers: answers.iter().copied().collect(),
+        ..Default::default()
+    };
+    let asked = ui.asked.clone();
+    c.set_consent(Box::new(ui));
+    asked
+}
+
+#[test]
+fn the_consent_ui_answers_confirmations_with_a_capped_wait() {
+    let (mut c, mut brain, _h) = session(Mode::DryRun, false);
+    let asked = with_consent(&mut c, false, &[true, false]);
+    for (id, countdown) in [("k1", 60.0), ("k2", 2.0)] {
+        brain.say(
+            "confirm.request",
+            json!({"confirm_id": id, "cmd_id": "c1", "summary": "press return (send)", "countdown_s": countdown}),
+        );
+        c.pump(T).unwrap();
+    }
+    assert_eq!(
+        brain.expect("confirm.reply"),
+        json!({"confirm_id": "k1", "approved": true})
+    );
+    assert_eq!(
+        brain.expect("confirm.reply"),
+        json!({"confirm_id": "k2", "approved": false})
+    );
+    assert_eq!(
+        *asked.borrow(),
+        ["press return (send) 10.0s", "press return (send) 2.0s"],
+        "the brain's 60 s is capped at 10 s, as on macOS"
+    );
+}
+
+#[test]
+fn esc_twice_during_a_confirmation_is_a_no_and_a_stop() {
+    let (mut c, mut brain, _h) = session(Mode::DryRun, false);
+    let _ = with_consent(&mut c, false, &[true]);
+    let esc = |t| UserEvent {
+        kind: UserEventKind::KeyDown { escape: true },
+        tag: 0,
+        t,
+    };
+    let click = UserEvent {
+        kind: UserEventKind::MouseDown,
+        tag: 0,
+        t: 0.0,
+    };
+    let mut pending = vec![click, esc(0.1), esc(0.2)];
+    c.set_user_monitor(Box::new(move || std::mem::take(&mut pending)));
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "k1", "cmd_id": "c1", "summary": "send", "countdown_s": 3}),
+    );
+    c.pump(T).unwrap();
+    // The stop goes out first (as from poll_user), then the no.
+    let seen: Vec<(String, Value)> = (0..2).map(|_| brain.next()).collect();
+    assert!(brain.idle());
+    assert!(
+        seen.iter()
+            .any(|(k, d)| k == "computer.input.nack" && d["scope"] == json!("escape")),
+        "{seen:?}"
+    );
+    assert!(
+        seen.iter()
+            .any(|(k, d)| k == "confirm.reply" && *d == json!({"confirm_id": "k1", "approved": false})),
+        "{seen:?}"
+    );
+    assert!(c.stopped());
+}
+
+#[test]
+fn drive_needs_the_users_yes_before_the_session_starts() {
+    let (client_end, _brain) = mem_pair();
+    let mut cfg = ClientConfig::new("freefall-test/0.1");
+    cfg.mode = Mode::Drive;
+    let mut c = Client::new(cfg, client_end, fakes::backends(None).0);
+    assert!(!c.ask_drive_consent(), "no consent UI: no drive");
+    let asked = with_consent(&mut c, true, &[]);
+    assert!(c.ask_drive_consent());
+    assert!(c.cfg.drive_consent);
+    assert_eq!(*asked.borrow(), ["drive 30s"]);
+    let _ = with_consent(&mut c, false, &[]);
+    assert!(!c.ask_drive_consent());
+    assert!(!c.cfg.drive_consent);
+
+    let (client_end, _brain) = mem_pair();
+    let mut c = Client::new(
+        ClientConfig::new("freefall-test/0.1"),
+        client_end,
+        fakes::backends(None).0,
+    );
+    let asked = with_consent(&mut c, true, &[]);
+    assert!(!c.ask_drive_consent(), "only a drive session asks");
+    assert!(asked.borrow().is_empty());
+}

@@ -15,12 +15,17 @@
 //!   EVENT_TAG only in drive mode, refused while a modifier is held ([`keys`]).
 //! - user monitor: low-level keyboard and mouse hooks; Esc twice stops
 //!   everything, user input takes over ([`hooks`], `win::monitor`).
+//! - consent: an on-screen overlay (the agent's pointer, a tag, an
+//!   Approve / Deny card, never captured) asks before drive mode starts and
+//!   before each risky step ([`consent_ui`], `win::overlay`, vendored from
+//!   carbongotfound/reach, MIT).
 //!
 //! Everything that decides something is OS-neutral and tested on any OS.
 //! The `win` module only calls the Windows APIs and is compiled on Windows
 //! (checked from a Mac with `make check-windows`).
 
 pub mod background;
+pub mod consent_ui;
 pub mod frame;
 pub mod hooks;
 pub mod keys;
@@ -78,14 +83,18 @@ fn real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
     let target = a.private.as_deref().map(win::find_target).transpose()?;
     let backends = win::backends(target)?;
     let monitor = win::monitor::Monitor::start()?;
+    let screen = win::overlay::WinScreen::start();
     let hooks = RunHooks {
         // Unused without --private (full screen binds nothing).
         target: target.unwrap_or(FAKE_TARGET),
         // The session owns the monitor; the hooks come off when it ends.
         user_events: Box::new(move || monitor.drain()),
         microphone: Some(Box::new(win::mic::record_request)),
+        consent: Some(Box::new(consent_ui::OverlayConsent::new(screen))),
     };
-    runner::run_with_output(CLIENT_NAME, a, backends, hooks, output)
+    let result = runner::run_with_output(CLIENT_NAME, a, backends, hooks, output);
+    win::overlay::linger();
+    result
 }
 
 #[cfg(not(windows))]
@@ -94,6 +103,7 @@ fn real(_: &Args, _: impl FnMut(String)) -> Result<(), String> {
         target: FAKE_TARGET,
         user_events: Box::new(Vec::new),
         microphone: None,
+        consent: None,
     };
     Err("the real Windows backends run on Windows only; use --fake here".into())
 }
