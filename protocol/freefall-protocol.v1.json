@@ -145,6 +145,7 @@
         "target_app": {"type": ["string", "null"], "maxLength": 256},
         "capabilities": {"type": "array", "items": {"type": "string"}},
         "drive_consent": {"type": "boolean"},
+        "owner_token": {"type": "string", "minLength": 32, "description": "The token the app that started the brain gave it in FREEFALL_OWNER_TOKEN. The brain removes it before anything else reads session.create; a session that presents it may loosen the brain's own settings (Drive, confirmations, the Live provider)."},
         "capture": {"enum": ["screen", "app"]},
         "confirmations": {"type": "boolean"},
         "platform": {"enum": ["macos", "windows", "linux"], "description": "The keyboard the planner writes for: ctrl shortcuts on windows and linux, cmd on macos. Absent: the brain assumes its own OS."},
