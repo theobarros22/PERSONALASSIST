@@ -35,11 +35,12 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from dataclasses import dataclass
 
 from .act.keys import parse_combo
 from .platforms import resolve_platform
-from .commands import MAX_TYPE_CHARS, quote
+from .commands import MAX_TYPE_CHARS, quote, element_name, element_role
 from .commands import MAX_OPEN_CHARS as MAX_LINK_CHARS
 from .open_links import instant_link, link_error
 
@@ -538,6 +539,43 @@ def match(
     return None
 
 
+# Only explicit single-click requests; conjunctions and punctuation make the
+# request ambiguous even when an application happens to expose such a name.
+_LABEL_CLICK = re.compile(
+    r"^(?:click(?:\s+on)?|clique\s+em|clique\s+no|clique\s+na|"
+    r"aperte\s+o\s+bot[a\u00e3]o|press\s+the\s+button)\s+(.+)$",
+    re.I,
+)
+_LABEL_TASK = re.compile(r"\b(?:and|then|e|ent\u00e3o|entao|depois)\b|[,;:!?\n\r]", re.I)
+_CLICK_ROLES = frozenset(
+    {"button", "checkbox", "radiobutton", "menuitem", "menubutton", "popupbutton", "link", "disclosuretriangle", "tab"}
+)
+
+
+def _label_key(value: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFD", value.strip().casefold()) if unicodedata.category(c) != "Mn")
+
+
+def exact_label_click(text: str, table, frame, *, enabled: bool = False) -> Intent | None:
+    """Resolve an explicit label against the complete table of the current frame."""
+    if not enabled or not isinstance(text, str) or table is None or frame is None:
+        return None
+    if table.truncated or table.frame_seq != frame.seq or not table.fits(frame.width, frame.height):
+        return None
+    m = _LABEL_CLICK.fullmatch(text.strip())
+    if not m or _LABEL_TASK.search(m[1]):
+        return None
+    name = _label_key(m[1])
+    if not name:
+        return None
+    matches = [
+        n
+        for n, el in table.elements.items()
+        if el.get("enabled") is not False and element_role(el) in _CLICK_ROLES and _label_key(element_name(el)) == name
+    ]
+    return Intent("label_click", text=str(matches[0])) if len(matches) == 1 else None
+
+
 def _scaled(v: int, k: float) -> int:
     """`v` times `k`, at least one 40 px line, same direction."""
     if not v:
@@ -559,6 +597,8 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         pointer = None
     x, y = pointer if pointer is not None else (width // 2, height // 2)
     k = intent.kind
+    if k == "label_click":
+        return [f"click #{intent.text}"]
     if k == "scroll":
         dy = intent.dy
         if intent.pages:
