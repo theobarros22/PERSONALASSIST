@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::audio;
 use crate::backend::{AxAction, Backends};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
@@ -60,6 +61,8 @@ pub struct Client<T: Transport> {
     ids: u64,
     pub session: Option<String>,
     seq: u32,
+    /// `AudioIn` frames sent, its own count (screen frames keep theirs).
+    audio_seq: u32,
     frames: VecDeque<(u32, Mapping)>,
     guard: FrameGuard,
     tables: VecDeque<(String, Vec<AxElement>)>,
@@ -95,6 +98,7 @@ impl<T: Transport> Client<T> {
             ids: 0,
             session: None,
             seq: 0,
+            audio_seq: 0,
             frames: VecDeque::new(),
             guard,
             tables: VecDeque::new(),
@@ -180,6 +184,23 @@ impl<T: Transport> Client<T> {
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+    }
+
+    /// One spoken request, as when the talk keys are let go: PCM16 24 kHz
+    /// mono (see [`crate::audio`]) in 100 ms `AudioIn` frames, then
+    /// `input.audio.end`. The brain transcribes it and starts a task from
+    /// what was said, or answers with an `audio` error. Nothing is sent after
+    /// Esc twice.
+    pub fn send_audio(&mut self, pcm: &[u8]) -> Result<(), String> {
+        if self.stopped {
+            return Ok(());
+        }
+        for chunk in audio::cap(pcm).chunks(audio::CHUNK_BYTES) {
+            self.audio_seq += 1;
+            let frame = media::encode(MediaKind::AudioIn, self.now(), self.audio_seq, chunk);
+            self.t.send_binary(frame)?;
+        }
+        self.send(ev::INPUT_AUDIO_END, &json!({}))
     }
 
     /// Capture and send one frame if the scope allows it, then the target's

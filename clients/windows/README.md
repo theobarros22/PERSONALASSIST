@@ -5,10 +5,23 @@ backends. One binary, `freefall-windows`, talks to the brain over the loopback
 WebSocket like the macOS app does.
 
 ```
-freefall-windows [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
+freefall-windows [--brain ws://127.0.0.1:8765/v1/session]
+                 [--text "..." | --voice-file request.wav | --listen SECONDS]
                  [--mode dry-run|background|guide] [--private APP] [--seconds N]
 freefall-windows --fake ...      # fake backends, any OS: nothing captured or touched
 ```
+
+**Voice.** `--listen 15` opens the default microphone, records your request
+for up to 15 seconds (Enter sends sooner) and closes it again; the client
+says when the microphone is on and off. `--voice-file` sends a WAV file
+instead (any rate, mono or stereo, 8 to 32 bit PCM or float). Either way the
+audio goes to the brain as push to talk does in the macOS app: PCM16 24 kHz
+mono, then `input.audio.end`; the brain transcribes it with its `--stt`
+setting and plans from what you said. No speech, or no speech-to-text key,
+ends the run with the brain's reason instead of waiting. The microphone is
+read before the brain is contacted and before any frame is shared. Windows
+must allow desktop apps to use the microphone (Settings > Privacy & security
+> Microphone).
 
 Dry-run is the default. Full screen is the default capture scope; `--private
 APP` (the executable name, e.g. `notepad`) binds the session to the topmost
@@ -44,6 +57,7 @@ $env:CARGO_TARGET_DIR = "C:\ft"
 | Act, background | `InvokePattern`, `TogglePattern`, `SelectionItemPattern`, `ExpandCollapsePattern`, `ValuePattern.SetValue`, `SetFocus`; raw lines as messages posted to the target's own windows (`WindowFromPoint` checked against the target; keys go to the target thread's focus window, or, when Windows reports none because the app is in the background, its caret window, active window, then topmost window). The pointer never moves. Shortcuts with modifiers need drive mode. | `uia.rs` (`plan_act`), `background.rs`, `winlist.rs` (`first_window`) |
 | Act, drive | `SendInput`, every record tagged `EVENT_TAG` in `dwExtraInfo`; refused while the user holds left or right Shift, Ctrl, Alt or Win (keys the agent holds itself are left out); in Private mode every point and press must be on the target's window and keys go out only while it is in front; punctuation through `VkKeyScanExW` on the foreground layout | `keys.rs` (`drive`, `modifier_guard`, `require_on_target`) |
 | Held keys and buttons | what the agent holds (`hold control`, `hold mouse`) is tracked and let go of on Esc twice, takeover, `release all`, a `SendInput` that Windows cuts short (including a character left half typed) and exit; `computer.input.nack` lists what was released | core `plan::Held`, `Input::release_all`; `keys.rs` |
+| Microphone (`--listen`) | WASAPI shared mode on the default capture device, `AUTOCONVERTPCM` to PCM16 24 kHz mono, open only while one request is recorded | core `audio.rs` (WAV reading, mixing, resampling, the brain's 120 s cap) |
 | Esc twice, takeover | `WH_KEYBOARD_LL` and `WH_MOUSE_LL` on their own thread, never swallowing input; the session polls them between brain messages and before every command; if the hook loop fails (`GetMessageW` returns -1) the session stops as if Esc was pressed twice | `hooks.rs`, core `safety.rs`, `session.rs` (`poll_user`) |
 
 Esc twice stops the session in every mode. Takeover (user input interrupting
