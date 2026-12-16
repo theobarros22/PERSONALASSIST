@@ -100,6 +100,8 @@ pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
         // Unused without --private (full screen binds nothing).
         target: real.target.unwrap_or(FAKE_TARGET),
         user_events: user_monitor(monitor),
+        // No consent UI on Linux yet: drive refused, confirmations denied.
+        consent: None,
     };
     runner::run_with_output(CLIENT_NAME, a, real.backends, hooks, output)
 }

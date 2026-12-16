@@ -12,12 +12,13 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::backend::{AxAction, Backends};
+use crate::consent::{self, Consent};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
 use crate::plan::{self, Mapping};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
-use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
+use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent, UserEventKind};
 use crate::transport::{Incoming, Transport};
 
 #[derive(Debug, Clone)]
@@ -77,6 +78,9 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    /// The on-screen consent UI (drive mode, confirmations). None: a
+    /// headless client, which answers with `cfg.confirm` (deny by default).
+    consent: Option<Box<dyn Consent>>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -106,6 +110,7 @@ impl<T: Transport> Client<T> {
             finished: Vec::new(),
             stopped: false,
             monitor: None,
+            consent: None,
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -317,7 +322,15 @@ impl<T: Transport> Client<T> {
                 self.run_queue()?;
             }
             BrainEvent::ConfirmRequest(r) => {
-                let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
+                let approved = match self.consent.take() {
+                    Some(mut ui) => {
+                        let wait = consent::confirm_wait(r.countdown_s);
+                        let yes = !self.stopped && ui.confirm(&r.summary, wait, &mut || self.dialog_stopped(true));
+                        self.consent = Some(ui);
+                        yes && !self.stopped
+                    }
+                    None => self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped,
+                };
                 self.log.push(format!("confirm {:?}: {}", approved, r.summary));
                 self.send(
                     ev::CONFIRM_REPLY,
@@ -446,6 +459,11 @@ impl<T: Transport> Client<T> {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
         }
+        if self.cfg.mode == Mode::Drive
+            && let Some(ui) = self.consent.as_mut()
+        {
+            ui.acting(&events);
+        }
         match self.b.input.post(&events, self.cfg.mode, target) {
             Ok(via) => Ok(json!({ "via": via })),
             Err(e) => {
@@ -483,6 +501,60 @@ impl<T: Transport> Client<T> {
                 Vec::new()
             }
         }
+    }
+
+    /// The on-screen consent UI: it answers `confirm.request` instead of
+    /// `cfg.confirm`, and [`Client::ask_drive_consent`] asks it about drive.
+    pub fn set_consent(&mut self, ui: Box<dyn Consent>) {
+        self.consent = Some(ui);
+    }
+
+    /// Before [`Client::start`]: in a drive session, ask the consent UI
+    /// whether the agent may use the real mouse and keyboard. Sets
+    /// `cfg.drive_consent` to the answer (no UI: false) and returns it.
+    pub fn ask_drive_consent(&mut self) -> bool {
+        let yes = self.cfg.mode == Mode::Drive
+            && match self.consent.take() {
+                Some(mut ui) => {
+                    let yes = ui.allow_drive(consent::DRIVE_CONSENT_WAIT, &mut || self.dialog_stopped(false));
+                    self.consent = Some(ui);
+                    yes && !self.stopped
+                }
+                None => false,
+            };
+        self.cfg.drive_consent = yes;
+        yes
+    }
+
+    /// Tell the consent UI how the run is going (thinking, done, stopped...).
+    pub fn consent_status(&mut self, state: &str, text: &str) {
+        if let Some(ui) = self.consent.as_mut() {
+            ui.status(state, text);
+        }
+    }
+
+    /// While a consent question is on screen: did the user press Esc twice?
+    /// Only keys count. The pointer moving to the card and the click on it
+    /// are the answer, not a takeover, so mouse events are dropped here.
+    /// `live`: the session has started, so a stop is also sent to the brain.
+    fn dialog_stopped(&mut self, live: bool) -> bool {
+        let events = match self.monitor.as_mut() {
+            Some(m) => m(),
+            None => return self.stopped,
+        };
+        for e in events {
+            if !matches!(e.kind, UserEventKind::KeyDown { .. } | UserEventKind::KeyUp) {
+                continue;
+            }
+            if live {
+                if let Err(err) = self.on_user_event(e) {
+                    self.log.push(format!("stop during a question: {err}"));
+                }
+            } else if self.arbiter.observe(e, false) == Decision::KillAll {
+                self.stopped = true;
+            }
+        }
+        self.stopped
     }
 
     /// The OS user-input monitor, polled between brain messages and before
