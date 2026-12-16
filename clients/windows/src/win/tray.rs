@@ -5,6 +5,7 @@
 
 use std::cell::RefCell;
 use std::net::{SocketAddr, TcpStream};
+use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -15,8 +16,12 @@ use std::time::{Duration, Instant};
 
 use freefall_client_core::audio;
 use freefall_client_core::protocol::Mode;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+use windows::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_SPACE,
@@ -254,6 +259,7 @@ fn start_brain(app: &mut App) -> Option<String> {
     }
     match cmd.spawn() {
         Ok(child) => {
+            tie_to_tray(&child);
             app.brain = Some(child);
             Some(format!(
                 "Brain started with {}. Hold Ctrl+Space and talk. Log: {}",
@@ -542,4 +548,32 @@ fn ask_for_key(app: &mut App, p: &'static Provider) {
             )
         };
     });
+}
+
+/// Put the brain in a job that Windows closes when the tray process ends,
+/// however it ends (Quit, a crash, Task Manager): the brain goes with it
+/// instead of staying behind with the user's keys. The job's handle is
+/// never closed by hand; the process exit closes it.
+fn tie_to_tray(child: &Child) {
+    static JOB: std::sync::OnceLock<Option<isize>> = std::sync::OnceLock::new();
+    let job = JOB.get_or_init(|| {
+        // SAFETY: a new unnamed job and a fully initialized limit record.
+        unsafe {
+            let job = CreateJobObjectW(None, PCWSTR::null()).ok()?;
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as *const core::ffi::c_void,
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+            .ok()?;
+            Some(job.0 as isize)
+        }
+    });
+    if let Some(job) = job {
+        // SAFETY: our job and the child's own process handle, both open.
+        let _ = unsafe { AssignProcessToJobObject(HANDLE(*job as *mut _), HANDLE(child.as_raw_handle())) };
+    }
 }

@@ -22,7 +22,8 @@ mode (Background by default, as on macOS) or quit. If nothing answers at a
 loopback brain URL, the tray starts the brain once, with `FREEFALL_PYTHON`,
 the installer's `brain\python\python.exe`, or a checkout's
 `.venv\Scripts\python.exe`, logs it to `%LOCALAPPDATA%\Freefall\brain.log`,
-and stops it on Quit.
+and stops it on Quit. The brain runs in a Windows job tied to the tray, so it
+also stops when the tray is ended any other way (a crash, Task Manager).
 
 **Model and API keys.** The tray's **Model** menu offers the same providers
 as the macOS app (OpenAI by default; Anthropic, Gemini, OpenRouter,
