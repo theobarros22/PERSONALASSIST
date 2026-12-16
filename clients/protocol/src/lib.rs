@@ -197,10 +197,13 @@ pub struct SessionCreate {
     /// macos, windows or linux; absent: the brain assumes its own OS.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
-    /// The token the app that started the brain gave it (FREEFALL_OWNER_TOKEN):
-    /// only that session may loosen the brain's settings (Drive, confirmations).
+    /// The owner proof (crate::owner in the client core): a fresh nonce and
+    /// HMAC-SHA256(owner token, "freefall owner app\n" + nonce). Only the app
+    /// that started the brain sends them; the token never crosses the socket.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub owner_token: Option<String>,
+    pub owner_nonce: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_proof: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -332,6 +335,9 @@ pub struct SessionCreated {
     pub provider: Option<String>,
     #[serde(default)]
     pub decider: Option<String>,
+    /// The brain's half of the owner proof, to the owner session only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_proof: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

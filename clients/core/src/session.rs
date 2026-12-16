@@ -25,7 +25,7 @@ use crate::transport::{Incoming, Transport};
 
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
-    /// `client` in session.create, e.g. "freefall-windows/0.1".
+    /// `client` in session.create, e.g. "freefall-windows/0.2".
     pub client_name: String,
     pub mode: Mode,
     pub scope: CaptureScope,
@@ -34,9 +34,10 @@ pub struct ClientConfig {
     /// `platform` in session.create (macos, windows, linux): the brain plans
     /// ctrl shortcuts on Windows and Linux. From the client name by default.
     pub platform: Option<String>,
-    /// `owner_token` in session.create: the token of the app that started the
-    /// brain (FREEFALL_OWNER_TOKEN), so the brain honours this session's Drive
-    /// consent. None: the brain only allows what its own config allows.
+    /// The token of the app that started the brain (FREEFALL_OWNER_TOKEN). Never
+    /// sent: session.create carries a proof of it (crate::owner), so the brain
+    /// honours this session's Drive consent. None: the brain allows only what
+    /// its own config allows, and a brain started with a token refuses us.
     pub owner_token: Option<String>,
 }
 
@@ -59,6 +60,37 @@ pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
+
+const POINTER_REFUSAL_HINT: &str =
+    "Background pointer input refused. Check that the requested point is inside the target window and unobstructed.";
+const KEYBOARD_REFUSAL_HINT: &str = "Background keyboard/text input refused. Check that the target window is still open and the intended field is selected.";
+
+struct InputRefusal {
+    cmd_id: String,
+    hint: &'static str,
+}
+
+/// Only attribute refusals when the plan identifies exactly one input family.
+fn refusal_hint(events: &[plan::PlannedEvent]) -> Option<&'static str> {
+    let (mut pointer, mut keys) = (false, false);
+    for e in events {
+        match e {
+            plan::PlannedEvent::MouseMove { .. }
+            | plan::PlannedEvent::MouseDown { .. }
+            | plan::PlannedEvent::MouseUp { .. }
+            | plan::PlannedEvent::Scroll { .. } => pointer = true,
+            plan::PlannedEvent::KeyDown { .. }
+            | plan::PlannedEvent::KeyUp { .. }
+            | plan::PlannedEvent::Unicode { .. } => keys = true,
+            plan::PlannedEvent::Sleep { .. } => {}
+        }
+    }
+    match (pointer, keys) {
+        (true, false) => Some(POINTER_REFUSAL_HINT),
+        (false, true) => Some(KEYBOARD_REFUSAL_HINT),
+        _ => None,
+    }
+}
 
 pub struct Client<T: Transport> {
     pub cfg: ClientConfig,
@@ -98,6 +130,8 @@ pub struct Client<T: Transport> {
     pub said: Vec<String>,
     pub labels: Vec<String>,
     pub results: Vec<CommandResult>,
+    /// Local Windows diagnostics, kept separate from the session log and wire results.
+    refusals: Vec<InputRefusal>,
 }
 
 impl<T: Transport> Client<T> {
@@ -129,6 +163,7 @@ impl<T: Transport> Client<T> {
             said: Vec::new(),
             labels: Vec::new(),
             results: Vec::new(),
+            refusals: Vec::new(),
         }
     }
 
@@ -175,6 +210,14 @@ impl<T: Transport> Client<T> {
         {
             displays[..=index].rotate_right(1);
         }
+        let owner = match &self.cfg.owner_token {
+            Some(token) => {
+                let nonce = crate::owner::nonce()?;
+                let proof = crate::owner::proof(token, crate::owner::APP_ROLE, &nonce);
+                Some((token.clone(), nonce, proof))
+            }
+            None => None,
+        };
         let create = SessionCreate {
             client: self.cfg.client_name.clone(),
             displays,
@@ -189,12 +232,20 @@ impl<T: Transport> Client<T> {
             capabilities,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
             platform: self.cfg.platform.clone(),
-            owner_token: self.cfg.owner_token.clone(),
+            owner_nonce: owner.as_ref().map(|o| o.1.clone()),
+            owner_proof: owner.as_ref().map(|o| o.2.clone()),
         };
         self.send(ev::SESSION_CREATE, &create)?;
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
             if let Some(BrainEvent::SessionCreated(c)) = self.pump(deadline - Instant::now())? {
+                // Holding the token, expect the brain to prove it holds it
+                // too: otherwise this is not the brain the app started.
+                if let Some((token, nonce, _)) = &owner
+                    && !crate::owner::brain_answered(token, nonce, c.owner_proof.as_deref())
+                {
+                    return Err("the brain did not prove the owner token: it is not the brain this app started".into());
+                }
                 return Ok(c);
             }
         }
@@ -513,6 +564,16 @@ impl<T: Transport> Client<T> {
                 let released = self.release_input();
                 if !released.is_empty() {
                     self.log.push(format!("released after a failed post: {released:?}"));
+                }
+                if self.cfg.platform.as_deref() == Some("windows")
+                    && self.cfg.mode == Mode::Background
+                    && e == "off_target_window"
+                    && let Some(hint) = refusal_hint(&events)
+                {
+                    self.refusals.push(InputRefusal {
+                        cmd_id: c.cmd_id.clone(),
+                        hint,
+                    });
                 }
                 Err(e)
             }
@@ -879,6 +940,11 @@ impl<T: Transport> Client<T> {
         };
         self.send(ev::CLIENT_STATE, &state)
     }
+
+    /// The CLI prints these once at exit, after releasing input.
+    pub fn refusal_hints(&self) -> impl Iterator<Item = String> + '_ {
+        self.refusals.iter().map(|r| format!("{}: {}", r.cmd_id, r.hint))
+    }
 }
 
 /// Exit, an error or a panic: never leave a key or button down.
@@ -897,4 +963,27 @@ fn frame_rect(m: &Mapping, r: [i64; 4]) -> draw::Rect {
         r[2] as f64 * sx,
         r[3] as f64 * sy,
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_hint_needs_one_unambiguous_input_family() {
+        use crate::lines::parse;
+        use crate::plan::plan;
+        let m = Mapping {
+            region: [0.0, 0.0, 10.0, 10.0],
+            frame: [10, 10],
+        };
+        let planned = |l: &str| plan(&parse(l).unwrap(), &m).unwrap();
+        assert_eq!(refusal_hint(&planned("click 1 1")), Some(POINTER_REFUSAL_HINT));
+        assert_eq!(refusal_hint(&planned(r#"type "x""#)), Some(KEYBOARD_REFUSAL_HINT));
+        assert_eq!(refusal_hint(&planned("press a")), Some(KEYBOARD_REFUSAL_HINT));
+        assert_eq!(refusal_hint(&planned("wait 10")), None, "sleeps only");
+        assert_eq!(refusal_hint(&[]), None, "nothing to post");
+        let mixed = [planned("click 1 1"), planned("press a")].concat();
+        assert_eq!(refusal_hint(&mixed), None, "both families: no guess");
+    }
 }
