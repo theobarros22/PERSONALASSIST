@@ -135,6 +135,58 @@ showing the largest part of the app's topmost visible window. It stays on
 that monitor for the session. If you move the app to another monitor, start
 a new session there.
 
+## Leitura Inteligente: `freefall-reader` (L1)
+
+Um leitor local, separado do cliente: cole um texto, escolha uma voz
+instalada e ouça frase por frase, com a frase atual destacada.
+
+```powershell
+cargo build --release --locked --manifest-path clients/Cargo.toml -p freefall-windows --bin freefall-reader
+.\clients\target\release\freefall-reader.exe          # abre a janela
+.\clients\target\release\freefall-reader.exe --vozes  # lista as vozes instaladas
+.\clients\target\release\freefall-reader.exe --medir  # mede tempos, sem som
+```
+
+- **Uso.** Cole o texto no campo *Texto da aula*, escolha *Idioma*, *Voz* e
+  *Velocidade* (0,75x, 1,0x, 1,25x, 1,5x) e pressione **Ouvir**. **Pausar /
+  Continuar** mantém a posição, **Repetir frase** recomeça a frase atual,
+  **Próxima** avança, **Parar** (ou Esc) interrompe e volta ao início. Mudar
+  voz ou velocidade durante a leitura recomeça a frase atual com a nova
+  escolha. Fechar a janela silencia o áudio e libera o player.
+- **Teclado e leitores de tela.** Só controles padrão do Windows. Tab segue
+  texto, idioma, voz, velocidade e os cinco botões; Alt mais a letra
+  sublinhada vai direto ao controle. O destaque é a seleção do campo (cor do
+  sistema, segue o alto contraste), repetido em *Frase atual* e em
+  "Frase X de Y" (texto, não só cor), e nunca muda o foco. A linha de estado
+  é uma live region educada: ações e erros são anunciados uma vez; o avanço
+  automático de frase, não. Ciente de DPI por monitor (200%).
+- **Voz.** `Windows.Media.SpeechSynthesis` gera a frase atual em memória e
+  `Windows.Media.Playback.MediaPlayer` toca. Só uma frase por vez, numa
+  thread de áudio própria, com um player por frase; cada ordem tem um número
+  de geração e eventos de gerações antigas são descartados. A velocidade é o
+  `SpeakingRate` do sintetizador (a API aceita 0,5 a 6,0). As vozes são as
+  OneCore instaladas no Windows (Configurações > Hora e idioma > Fala); as
+  vozes "naturais" do Narrador não aparecem nesta API. Sem voz pt-BR, a
+  janela avisa como instalar; nada é baixado ou ativado sozinho. Escolher
+  uma voz brasileira para um texto em inglês muda a pronúncia, não traduz.
+- **Texto.** Até 100.000 caracteres Unicode (não bytes). Acima disso, ou com
+  caractere NUL, a janela explica e não lê nada: não há corte silencioso. A
+  segmentação separa parágrafos e frases e preserva números decimais
+  (2.5, 3,50), URLs, abreviações (Dr., Sra., pág.) e siglas (U.S.A.); frases
+  com mais de 500 caracteres são divididas numa pausa ou num espaço. O
+  limite de 200 caracteres da árvore de acessibilidade não se aplica aqui.
+- **Privacidade.** Sem rede, sem chave, sem brain, sem token. O texto é lido
+  literalmente (sem SSML), fica só na memória deste processo e não vai para
+  log, disco, área de transferência ou outro programa. O leitor não lê a área
+  de transferência por conta própria, não captura a tela, não simula teclado
+  ou mouse e não registra atalhos globais.
+- **Código.** `src/bin/reader.rs` (entrada), `src/reader/mod.rs` (texto,
+  estados e testes, compila em qualquer SO), `src/reader/voice.rs` (voz) e
+  `src/reader/window.rs` (janela). `build.rs` embute, só neste binário, o
+  manifesto dos Common Controls 6 (visual atual dos controles).
+  `cargo test --locked --manifest-path clients/Cargo.toml -p freefall-windows --bin freefall-reader`
+  roda os testes da lógica em qualquer SO, offline.
+
 ## Tests
 
 ```
