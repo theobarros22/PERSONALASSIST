@@ -1957,7 +1957,7 @@ fn paint_drawings(p: &mut Paint, now: Instant, mons: &[dpi::Display], texts: &mu
             let _ = unsafe { GetCursorPos(&mut c) };
             let d = mons
                 .iter()
-                .find(|m| inside(&rect_f(m.work), c.x as f64, c.y as f64))
+                .find(|m| draw::contains(rect_f(m.bounds), (c.x as f64, c.y as f64)))
                 .or_else(|| mons.iter().find(|m| m.primary))
                 .or(mons.first());
             if let Some(d) = d {
@@ -1969,7 +1969,7 @@ fn paint_drawings(p: &mut Paint, now: Instant, mons: &[dpi::Display], texts: &mu
         let s = dpi::dpi_scale_at(place.anchor.0 as i32, place.anchor.1 as i32) as f64;
         let bounds = mons
             .iter()
-            .find(|m| inside(&rect_f(m.bounds), place.anchor.0, place.anchor.1))
+            .find(|m| draw::contains(rect_f(m.bounds), place.anchor))
             .map(|m| rect_f(m.work));
         let w = draw::line_width(&item.spec) * s;
         let label_at = |p: &mut Paint, texts: &mut Texts| {

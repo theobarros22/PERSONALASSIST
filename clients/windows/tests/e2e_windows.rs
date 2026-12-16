@@ -528,6 +528,7 @@ fn draw_gallery_for_a_visual_check() {
             px(0.66),
             py(0.45)
         ),
+        format!("answer {} {} \"Placed answer: **near** its point.\"", px(0.4), py(0.75)),
         "answer \"## How to export\\n1. Open **File**\\n2. Choose Export\\n- PDF keeps the layout\\n```\\nCtrl+Shift+E\\n```\\n---\\nDone.\"".to_string(),
     ];
     let mut layer = win::overlay::WinMarks;
