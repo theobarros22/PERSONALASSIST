@@ -129,6 +129,27 @@ pub fn cap(pcm: &[u8]) -> &[u8] {
     &pcm[..pcm.len().min(max) & !1]
 }
 
+/// A WAV file (PCM16, 24 kHz, mono) holding `pcm` as the brain takes it,
+/// for handing a recording to another process (`--voice-file`).
+pub fn write_wav(pcm: &[u8]) -> Vec<u8> {
+    let data = &pcm[..pcm.len() & !1];
+    let mut out = Vec::with_capacity(44 + data.len());
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&1u16.to_le_bytes()); // mono
+    out.extend_from_slice(&RATE.to_le_bytes());
+    out.extend_from_slice(&(RATE * 2).to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    out.extend_from_slice(data);
+    out
+}
+
 /// Seconds of audio in a PCM16 24 kHz mono buffer.
 pub fn seconds(pcm: &[u8]) -> f64 {
     pcm.len() as f64 / (RATE as f64 * 2.0)
@@ -223,6 +244,15 @@ mod tests {
         let mut no_data = wav(1, 1, RATE, 16, &[]);
         no_data.truncate(no_data.len() - 8);
         assert!(parse_wav(&no_data).unwrap_err().contains("no data"));
+    }
+
+    #[test]
+    fn written_wav_reads_back_unchanged() {
+        let pcm = pcm16(&[0, 1, -1, 12345, -32768, 32767]);
+        let s = parse_wav(&write_wav(&pcm)).unwrap();
+        assert_eq!((s.rate, s.channels), (RATE, 1));
+        assert_eq!(to_brain_pcm(&s), pcm);
+        assert_eq!(write_wav(&[1, 2, 3]).len(), 44 + 2, "an odd byte is dropped");
     }
 
     #[test]
