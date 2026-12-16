@@ -24,6 +24,9 @@ mod dpi;
 )]
 mod pill;
 
+pub mod marks;
+pub use marks::WinMarks;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::{Mutex, RwLock};
@@ -212,9 +215,11 @@ impl Screen for WinScreen {
 static SHOWN: AtomicBool = AtomicBool::new(false);
 
 /// Give the overlay time to draw the run's last state (Done, Stopped, an
-/// error) before the process exits, when it showed anything at all.
+/// error) before the process exits, when it showed anything at all, and let
+/// the marks the brain drew last (Guide mode) stay until they fade.
 pub fn linger() {
     if SHOWN.load(SeqCst) {
-        std::thread::sleep(std::time::Duration::from_millis(1600));
+        let marks = marks::showing_for(std::time::Instant::now());
+        std::thread::sleep(std::time::Duration::from_millis(1600).max(marks));
     }
 }

@@ -118,6 +118,7 @@ fn real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
         user_events: Box::new(move || monitor.drain()),
         microphone: Some(Box::new(win::mic::record_request)),
         consent: Some(Box::new(consent_ui::OverlayConsent::new(screen))),
+        marks: Some(Box::new(win::overlay::WinMarks)),
     };
     let result = runner::run_with_output(CLIENT_NAME, a, backends, hooks, output);
     win::overlay::linger();
@@ -157,6 +158,7 @@ fn real(_: &Args, _: impl FnMut(String)) -> Result<(), String> {
         user_events: Box::new(Vec::new),
         microphone: None,
         consent: None,
+        marks: None,
     };
     Err("the real Windows backends run on Windows only; use --fake here".into())
 }

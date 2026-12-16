@@ -422,3 +422,55 @@ fn drive_holds_are_tracked_released_and_kept_on_the_target() {
     );
     assert!(b.input.held().is_empty(), "nothing went down");
 }
+
+/// Guide mode's marks reach the screen: a circle drawn through the session's
+/// drawing layer shows on the overlay (let into captures for this test only),
+/// and `clear` takes it away. Draws on the runner's desktop for under a second.
+#[test]
+fn guide_marks_show_on_the_overlay_and_clear() {
+    if !enabled() {
+        return;
+    }
+    use freefall_client_core::backend::MarkLayer;
+    use freefall_client_core::plan::ScreenMark;
+    use windows::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+
+    win::init().unwrap();
+    win::overlay::INCLUDE_OVERLAY_IN_CAPTURE.store(true, std::sync::atomic::Ordering::SeqCst);
+    let _screen = win::overlay::WinScreen::start();
+    // SAFETY: plain metrics of the primary monitor.
+    let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    let (cx, cy, r) = (w / 2, h / 2, 80);
+    let pixel = || {
+        // SAFETY: the screen DC, read once and released.
+        unsafe {
+            let dc = GetDC(None);
+            let c = GetPixel(dc, cx + r, cy).0;
+            ReleaseDC(None, dc);
+            (c & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF)
+        }
+    };
+    let blue = |(r, g, b): (u32, u32, u32)| b > 200 && r < 90 && g > 90 && g < 180;
+    let mut layer = win::overlay::WinMarks;
+    layer
+        .show(ScreenMark::Circle {
+            cx: cx as f64,
+            cy: cy as f64,
+            r: r as f64,
+        })
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut seen = pixel();
+    while !blue(seen) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+        seen = pixel();
+    }
+    assert!(blue(seen), "the circle's ring is on screen: {seen:?}");
+    layer.show(ScreenMark::Clear).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while blue(pixel()) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!blue(pixel()), "clear takes it away");
+}

@@ -84,6 +84,9 @@ pub struct Client<T: Transport> {
     /// The on-screen consent UI (drive mode, confirmations). None: a
     /// headless client, which answers with `cfg.confirm` (deny by default).
     consent: Option<Box<dyn Consent>>,
+    /// The overlay that draws the v1 marks. None: they are acknowledged as
+    /// no input, as before.
+    marks: Option<Box<dyn crate::backend::MarkLayer>>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -115,6 +118,7 @@ impl<T: Transport> Client<T> {
             stopped: false,
             monitor: None,
             consent: None,
+            marks: None,
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -449,6 +453,9 @@ impl<T: Transport> Client<T> {
             return Err("bad_command: stopped by the user".into());
         }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
+        if let (Line::Mark(mark), Some(_)) = (&line, self.marks.as_ref()) {
+            return self.draw(c, mark);
+        }
         if !line.posts_input() {
             return Ok(json!({ "via": "noop" }));
         }
@@ -499,6 +506,26 @@ impl<T: Transport> Client<T> {
         }
     }
 
+    /// Draw a v1 mark: frame pixels to the screen, then the overlay. Drawing
+    /// is not input, so it happens in every mode, dry-run and Guide included.
+    fn draw(&mut self, c: &WireCommand, mark: &lines::Mark) -> Result<Value, String> {
+        let placed = if *mark == lines::Mark::Clear {
+            plan::ScreenMark::Clear
+        } else {
+            let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
+            let mapping = self
+                .frames
+                .iter()
+                .find(|(s, _)| *s == seq)
+                .map(|(_, m)| *m)
+                .ok_or("no_frame_mapping")?;
+            plan::place_mark(mark, &mapping)?
+        };
+        let layer = self.marks.as_mut().ok_or("no overlay")?;
+        layer.show(placed)?;
+        Ok(json!({ "via": "overlay" }))
+    }
+
     /// Let go of every key and button the agent holds (drive mode), as a stop
     /// does: a held mouse button goes back to where it went down first.
     /// Returns the names released; a failure is logged, never fatal.
@@ -528,6 +555,11 @@ impl<T: Transport> Client<T> {
     /// `cfg.confirm`, and [`Client::ask_drive_consent`] asks it about drive.
     pub fn set_consent(&mut self, ui: Box<dyn Consent>) {
         self.consent = Some(ui);
+    }
+
+    /// The overlay that draws the v1 marks.
+    pub fn set_marks(&mut self, layer: Box<dyn crate::backend::MarkLayer>) {
+        self.marks = Some(layer);
     }
 
     /// Before [`Client::start`]: in a drive session, ask the consent UI

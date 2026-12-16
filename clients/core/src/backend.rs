@@ -79,6 +79,13 @@ pub trait Input {
 }
 
 /// Every OS seam a client needs, boxed so the session is OS-neutral.
+/// The client's drawing layer: an overlay that shows the v1 marks
+/// (`circle`, `arrow`, `highlight`, `clear`) the brain sends in every mode.
+/// It never posts input and never takes focus.
+pub trait MarkLayer {
+    fn show(&mut self, mark: crate::plan::ScreenMark) -> Result<(), String>;
+}
+
 pub struct Backends {
     pub capture: Box<dyn Capture>,
     pub ax: Box<dyn Accessibility>,
