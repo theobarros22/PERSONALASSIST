@@ -29,6 +29,7 @@ pub mod consent_ui;
 pub mod frame;
 pub mod hooks;
 pub mod keys;
+pub mod tray;
 pub mod uia;
 pub mod winlist;
 
@@ -59,6 +60,15 @@ pub fn disclosure(a: &Args) -> String {
 /// Windows backends (Windows only).
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(t) = tray::parse_tray_args(&args) {
+        return match t {
+            Ok(t) => runner::exit_code(run_tray(t)),
+            Err(e) => {
+                eprintln!("{e}");
+                2
+            }
+        };
+    }
     let a = match runner::parse_args(&args) {
         Ok(a) => a,
         Err(e) => {
@@ -95,6 +105,21 @@ fn real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
     let result = runner::run_with_output(CLIENT_NAME, a, backends, hooks, output);
     win::overlay::linger();
     result
+}
+
+/// `--tray`: the icon by the clock and push to talk (Windows only).
+#[cfg(windows)]
+fn run_tray(t: tray::TrayArgs) -> Result<(), String> {
+    win::init()?;
+    // No console window behind the tray when started from a shortcut.
+    // SAFETY: detaches this process from its console; nothing reads it later.
+    let _ = unsafe { windows::Win32::System::Console::FreeConsole() };
+    win::tray::run(t)
+}
+
+#[cfg(not(windows))]
+fn run_tray(_: tray::TrayArgs) -> Result<(), String> {
+    Err("the tray runs on Windows only".into())
 }
 
 #[cfg(not(windows))]
