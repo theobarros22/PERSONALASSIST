@@ -18,7 +18,8 @@ from freefall.elements import parse_table
 
 ROOT = Path(__file__).resolve().parent.parent
 RECORDER_PATH = ROOT / "benchmarks" / "record_ui_tree.py"
-DATASET_PATH = ROOT / "benchmarks" / "real_ui_trees.json"
+# Under fixtures/: benchmarks/*.json are the raw runs BENCHMARKS.md renders.
+DATASET_PATH = ROOT / "benchmarks" / "fixtures" / "real_ui_trees.json"
 PROTOCOL_PATH = ROOT / "protocol" / "freefall-protocol.v1.json"
 
 LABEL_CLICK_RE = re.compile(
