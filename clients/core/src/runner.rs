@@ -15,7 +15,7 @@
 use std::time::{Duration, Instant};
 
 use crate::backend::Backends;
-use crate::consent::Consent;
+use crate::consent::{self, Consent};
 use crate::fakes;
 use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
@@ -191,16 +191,24 @@ pub fn run_with_output(
             name: name.clone(),
         };
     }
+    let mut user_events = hooks.user_events;
+    let mut ui = hooks.consent;
+    // Asked before connecting (the brain does not wait for a slow answer) and
+    // before the first frame: a no shares nothing. session.create carries it.
+    if a.mode == Mode::Drive {
+        let yes = ui
+            .as_mut()
+            .is_some_and(|ui| consent::ask_drive(ui.as_mut(), &mut user_events));
+        if !yes {
+            return Err(DRIVE_DECLINED.into());
+        }
+        cfg.drive_consent = true;
+    }
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
-    c.set_user_monitor(hooks.user_events);
-    if let Some(ui) = hooks.consent {
+    c.set_user_monitor(user_events);
+    if let Some(ui) = ui {
         c.set_consent(ui);
-    }
-    // Asked before session.create, which carries the answer, and before the
-    // first frame: a no shares nothing.
-    if a.mode == Mode::Drive && !c.ask_drive_consent() {
-        return Err(DRIVE_DECLINED.into());
     }
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));

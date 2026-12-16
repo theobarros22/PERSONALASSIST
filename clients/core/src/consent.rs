@@ -11,6 +11,8 @@
 use std::time::Duration;
 
 use crate::plan::PlannedEvent;
+use crate::safety::{Decision, InputArbiter, UserEventKind};
+use crate::session::UserMonitor;
 
 /// The longest a confirmation waits, whatever the brain asks (macOS caps it
 /// the same way). A missing, zero or non-finite countdown waits this long.
@@ -49,6 +51,26 @@ pub trait Consent {
     fn status(&mut self, _state: &str, _text: &str) {}
 }
 
+/// Ask `ui` whether this run may drive, before connecting to the brain: the
+/// brain closes a socket that sends no `session.create` for a few seconds, and
+/// the user may take longer than that to answer. Esc twice (from `monitor`,
+/// keys only, as in [`crate::Client`]) is a no. Returns the answer.
+pub fn ask_drive(ui: &mut dyn Consent, monitor: &mut UserMonitor) -> bool {
+    let mut arbiter = InputArbiter::new();
+    let mut stopped = false;
+    let yes = ui.allow_drive(DRIVE_CONSENT_WAIT, &mut || {
+        for e in monitor() {
+            if matches!(e.kind, UserEventKind::KeyDown { .. } | UserEventKind::KeyUp)
+                && arbiter.observe(e, false) == Decision::KillAll
+            {
+                stopped = true;
+            }
+        }
+        stopped
+    });
+    yes && !stopped
+}
+
 /// A scripted consent UI for tests: answers from a list, records the questions.
 #[derive(Default)]
 pub struct Scripted {
@@ -84,6 +106,25 @@ mod tests {
         assert_eq!(confirm_wait(-1.0), MAX_CONFIRM_WAIT);
         assert_eq!(confirm_wait(f64::NAN), MAX_CONFIRM_WAIT);
         assert_eq!(confirm_wait(f64::INFINITY), MAX_CONFIRM_WAIT);
+    }
+
+    #[test]
+    fn esc_twice_before_connecting_is_a_no() {
+        use crate::safety::UserEvent;
+        let esc = |t| UserEvent {
+            kind: UserEventKind::KeyDown { escape: true },
+            tag: 0,
+            t,
+        };
+        let mut yes = Scripted {
+            drive: true,
+            ..Default::default()
+        };
+        let mut quiet: UserMonitor = Box::new(Vec::new);
+        assert!(ask_drive(&mut yes, &mut quiet));
+        let mut pending = vec![esc(1.0), esc(1.2)];
+        let mut escape: UserMonitor = Box::new(move || std::mem::take(&mut pending));
+        assert!(!ask_drive(&mut yes, &mut escape));
     }
 
     #[test]
