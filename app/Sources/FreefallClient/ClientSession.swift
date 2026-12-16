@@ -7,6 +7,11 @@ public struct SessionConfig {
     /// Background (acting, pointer untouched) by default; Dry-run on request.
     public var mode: InputMode = .background
     public var driveConsent = false
+    /// The owner token of the brain the app started (BrainProcess), sent in
+    /// session.create so that brain honors the user's Drive consent,
+    /// confirmations and Live provider. nil for any other brain: there the
+    /// brain's own settings decide and this client can only be stricter.
+    public var ownerToken: String?
     public var targetApp: String?
     /// `screen` (default): stream the whole display. `app`: Private mode.
     public var captureMode: CaptureMode = .defaultMode
@@ -156,6 +161,7 @@ public final class ClientSession {
     var lastFocus: (role: String, title: String, context: String)?
     var lastFocusAfter: String?  // the last command run when `lastFocus` was read
     var lastRanCmd: String?  // cmd_id of the last command this client finished
+    var seenCmds = SeenCommands()  // each cmd_id runs once per session
     var readingFocus = false
     var stateTimer: Timer?
 
@@ -300,6 +306,7 @@ public final class ClientSession {
         var data = (try? JSONValue.from(create)) ?? [:]
         if case .object(var o) = data {
             o["drive_consent"] = .bool(config.driveConsent)
+            if let token = config.ownerToken { o["owner_token"] = .string(token) }
             data = .object(o)
         }
         connection.send(Envelope(type: EventType.sessionCreate, ts: clock.now(), data: data))
@@ -659,6 +666,7 @@ public final class ClientSession {
         case EventType.sessionCreated:
             if let c = try? env.payload(SessionCreated.self) {
                 sessionID = c.session
+                seenCmds.reset()  // a new session numbers its commands from 1 again
                 events.connected(c)
             }
         case EventType.labelUpdated:
@@ -676,7 +684,14 @@ public final class ClientSession {
         case EventType.commands:
             guard !takeoverPending else { return }  // old commands may still be in flight
             if let c = try? env.payload(CommandsEvent.self) {
-                queue += c.cmds.map { var w = $0; if w.frame_seq == nil { w.frame_seq = c.frame_seq }; return w }
+                // A command delivered again never runs twice; the brain
+                // already has (or will get) the first run's result.
+                let fresh = c.cmds.filter { cmd in
+                    if seenCmds.take(cmd.cmd_id) { return true }
+                    events.log("cmd \(cmd.cmd_id): delivered again, not run")
+                    return false
+                }
+                queue += fresh.map { var w = $0; if w.frame_seq == nil { w.frame_seq = c.frame_seq }; return w }
                 pump()
             }
         case EventType.safetyStarted, EventType.safetyFinished:
@@ -986,7 +1001,11 @@ public final class ClientSession {
             finish(cmd, backend.copyPicture(cmd.image.flatMap { Data(base64Encoded: $0.png) }))
             return
         }
-        if let pt = command.point, history.isStale(seq: cmd.frame_seq, now: clock.now(), point: pt) {
+        // inspect posts no input, and the brain cuts its zoom from the turn's
+        // own frame: a screen that changed since is not a reason to fail it
+        // (public #938).
+        let readsItsFrame: Bool = { if case .inspect = command { return true } else { return false } }()
+        if !readsItsFrame, let pt = command.point, history.isStale(seq: cmd.frame_seq, now: clock.now(), point: pt) {
             finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
             return
         }

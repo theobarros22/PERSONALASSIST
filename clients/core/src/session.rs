@@ -33,6 +33,10 @@ pub struct ClientConfig {
     /// `platform` in session.create (macos, windows, linux): the brain plans
     /// ctrl shortcuts on Windows and Linux. From the client name by default.
     pub platform: Option<String>,
+    /// `owner_token` in session.create: the token of the app that started the
+    /// brain (FREEFALL_OWNER_TOKEN), so the brain honours this session's Drive
+    /// consent. None: the brain only allows what its own config allows.
+    pub owner_token: Option<String>,
 }
 
 impl ClientConfig {
@@ -44,6 +48,7 @@ impl ClientConfig {
             drive_consent: false,
             confirm: ConfirmPolicy::Deny,
             platform: platform_of(client_name).map(str::to_string),
+            owner_token: None,
         }
     }
 }
@@ -180,6 +185,7 @@ impl<T: Transport> Client<T> {
             capabilities,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
             platform: self.cfg.platform.clone(),
+            owner_token: self.cfg.owner_token.clone(),
         };
         self.send(ev::SESSION_CREATE, &create)?;
         let deadline = Instant::now() + timeout;
@@ -218,6 +224,9 @@ impl<T: Transport> Client<T> {
         if self.stopped || self.guard.tripped().is_some() {
             return Ok(false);
         }
+        // Live layout first (#748): bounds, windows and input must agree
+        // with the OS right now, not with startup coordinates.
+        self.b.capture.refresh();
         let display = self.cfg.scope.display();
         let bounds = self.b.capture.display_bounds(display).ok_or("unknown display")?;
         let windows = self.b.capture.windows();
@@ -693,6 +702,20 @@ impl<T: Transport> Client<T> {
         };
         if current.enabled == Some(false) && action != AxAction::Focus {
             return Err("element_disabled".into());
+        }
+        // Background mode must not steal foreground focus (#747): a Focus
+        // action (or Press on a text field, which focuses) is refused
+        // recoverably so the planner can use coordinates or ask for Drive.
+        // Dry-run above already planned it without posting anything.
+        if self.cfg.mode == Mode::Background
+            && (matches!(action, AxAction::Focus)
+                || (matches!(action, AxAction::Press)
+                    && matches!(current.role.as_str(), "field" | "combobox" | "document")))
+        {
+            return Err(
+                "background_focus: focusing would steal the foreground in Background mode; use coordinates or Drive mode"
+                    .into(),
+            );
         }
         let read_back = json!({ "role": current.role, "title": current.title, "label": current.label });
         if self.cfg.mode == Mode::DryRun {

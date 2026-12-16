@@ -227,6 +227,11 @@ pub fn brain_port(url: &str) -> Option<u16> {
     port.parse().ok()
 }
 
+/// Lowercase hex of `bytes` (the owner token).
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// The brain's command line on `port` (after the Python executable).
 pub fn brain_args(port: u16) -> Vec<String> {
     ["-B", "-m", "freefall.cli", "serve", "--port"]
@@ -333,6 +338,12 @@ mod tests {
         let cut = summary(&long, "", true, 255);
         assert_eq!(cut.chars().count(), 255);
         assert!(cut.ends_with('…'));
+    }
+
+    #[test]
+    fn hex_is_two_lowercase_digits_per_byte() {
+        assert_eq!(hex(&[0, 0xab, 0x0f]), "00ab0f");
+        assert_eq!(hex(&[7; 32]).len(), 64);
     }
 
     #[test]

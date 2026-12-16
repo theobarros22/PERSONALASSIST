@@ -16,7 +16,9 @@ use std::time::{Duration, Instant};
 
 use freefall_client_core::audio;
 use freefall_client_core::protocol::Mode;
+use freefall_client_core::runner::OWNER_TOKEN_ENV;
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -76,6 +78,11 @@ struct App {
     brain: Option<Child>,
     /// The model the brain the tray starts uses (Model menu).
     provider: &'static Provider,
+    /// Given to the brain this tray starts and to each request it runs, so
+    /// the brain treats those sessions as its owner (Drive consent counts).
+    /// New for every brain start; kept in memory only, never in the tray's own
+    /// environment or on disk. Empty until the tray starts a brain.
+    owner_token: String,
 }
 
 thread_local! {
@@ -132,6 +139,7 @@ pub fn run(args: TrayArgs) -> Result<(), String> {
             recorder: None,
             done: Arc::new(Mutex::new(None)),
             brain: None,
+            owner_token: String::new(),
             provider,
         };
         icon(&app, NIM_ADD, None);
@@ -240,7 +248,12 @@ fn start_brain(app: &mut App) -> Option<String> {
         Some((Some(a), b)) => (Stdio::from(a), Stdio::from(b)),
         _ => (Stdio::null(), Stdio::null()),
     };
+    app.owner_token = match new_owner_token() {
+        Ok(token) => token,
+        Err(e) => return Some(format!("The brain did not start: {e}")),
+    };
     let mut cmd = Command::new(&python);
+    cmd.env(OWNER_TOKEN_ENV, &app.owner_token);
     cmd.args(tray::brain_args(port))
         .args(["--provider", &app.provider.spec()])
         .creation_flags(CREATE_NO_WINDOW)
@@ -413,11 +426,18 @@ fn send(app: &mut App, pcm: Vec<u8>) {
     }
     let exe = app.exe.clone();
     let args = tray::run_args(&app.args, &wav);
+    // Only a brain this tray started knows the token.
+    let owner = app.brain.is_some().then(|| app.owner_token.clone());
     let done = app.done.clone();
     // HWND is not Send; its value is all the thread needs to post back.
     let hwnd = app.hwnd.0 as isize;
     std::thread::spawn(move || {
-        let out = Command::new(&exe)
+        let mut cmd = Command::new(&exe);
+        match &owner {
+            Some(token) => cmd.env(OWNER_TOKEN_ENV, token),
+            None => cmd.env_remove(OWNER_TOKEN_ENV),
+        };
+        let out = cmd
             .args(&args)
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::null())
@@ -576,4 +596,14 @@ fn tie_to_tray(child: &Child) {
         // SAFETY: our job and the child's own process handle, both open.
         let _ = unsafe { AssignProcessToJobObject(HANDLE(*job as *mut _), HANDLE(child.as_raw_handle())) };
     }
+}
+
+/// 32 random bytes from the system RNG, as 64 hex characters.
+fn new_owner_token() -> Result<String, String> {
+    let mut bytes = [0u8; 32];
+    // SAFETY: fills our own buffer; no algorithm handle with the system RNG flag.
+    unsafe { BCryptGenRandom(None, &mut bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }
+        .ok()
+        .map_err(|e| format!("no random owner token: {e}"))?;
+    Ok(tray::hex(&bytes))
 }

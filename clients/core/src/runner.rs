@@ -209,6 +209,16 @@ impl RunHooks {
     }
 }
 
+/// Set by the app that started the brain (the Windows tray) for the brain and
+/// for each request it runs; the same name the macOS app uses.
+pub const OWNER_TOKEN_ENV: &str = "FREEFALL_OWNER_TOKEN";
+
+/// The owner token from the environment, if it is long enough to count (the
+/// brain ignores one shorter than 32 characters).
+pub fn owner_token(env: Option<String>) -> Option<String> {
+    env.map(|t| t.trim().to_string()).filter(|t| t.len() >= 32)
+}
+
 pub const DRIVE_REFUSED: &str = "drive mode needs a consent UI, which this headless client does not have";
 pub const DRIVE_DECLINED: &str = "drive mode was not allowed: nothing was shared and nothing was touched";
 
@@ -247,6 +257,7 @@ pub fn run_with_output(
     let request = request(a, &mut hooks.microphone, &mut output)?;
     let mut cfg = ClientConfig::new(client_name);
     cfg.mode = a.mode;
+    cfg.owner_token = owner_token(std::env::var(OWNER_TOKEN_ENV).ok());
     if let Some(name) = &a.private {
         // Select once. Capture still checks the bound instance on every frame.
         let display = if cfg.platform.as_deref() == Some("windows") {
@@ -382,6 +393,13 @@ fn wait_for_task<T: Transport>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owner_token_needs_32_characters() {
+        assert_eq!(owner_token(None), None);
+        assert_eq!(owner_token(Some("short".into())), None);
+        assert_eq!(owner_token(Some(format!(" {} ", "a".repeat(64)))), Some("a".repeat(64)));
+    }
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
