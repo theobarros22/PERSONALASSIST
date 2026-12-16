@@ -95,6 +95,14 @@ pub trait MarkLayer {
     }
 }
 
+/// The speaker for the live model's voice (`voice.out`): PCM16 24 kHz mono
+/// as the brain sends it. `play` queues and never blocks; `flush` drops
+/// what is queued at once (the user talked over the agent, Esc twice).
+pub trait Speaker {
+    fn play(&mut self, pcm: &[u8]);
+    fn flush(&mut self);
+}
+
 /// Every OS seam a client needs, boxed so the session is OS-neutral.
 pub struct Backends {
     pub capture: Box<dyn Capture>,

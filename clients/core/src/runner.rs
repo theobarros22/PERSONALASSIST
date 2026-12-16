@@ -17,7 +17,16 @@
 //! for at most N seconds, Enter sends sooner). Voice goes to the brain as
 //! push to talk does in the macOS app: the brain transcribes it and plans
 //! from what was said.
+//!
+//! Live mode (`--live N`) is the always-on session of the macOS app: the
+//! microphone streams to a realtime model that also watches the screen and
+//! acts while the user talks, for at most N seconds, until Enter (the OS
+//! client's stop) or Esc twice. `--live-file WAV` streams a file in real time
+//! instead of the microphone (tests, any OS); `--speak` plays the model's
+//! voice; `--live-provider SPEC` picks the model (default: the brain's).
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::audio;
@@ -41,7 +50,18 @@ pub struct Args {
     pub voice_file: Option<String>,
     /// Record the request from the microphone for at most this many seconds.
     pub listen: Option<u64>,
+    /// Live mode for at most this many seconds.
+    pub live: Option<u64>,
+    /// The live model (`vendor:model`); None: the brain's default.
+    pub live_provider: Option<String>,
+    /// Stream this WAV in real time as the live microphone.
+    pub live_file: Option<String>,
+    /// Play the live model's voice.
+    pub speak: bool,
 }
+
+/// The longest Live run one command asks for (a day); the tray asks for less.
+pub const MAX_LIVE_SECONDS: u64 = 24 * 60 * 60;
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut a = Args {
@@ -53,6 +73,10 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         seconds: 30,
         voice_file: None,
         listen: None,
+        live: None,
+        live_provider: None,
+        live_file: None,
+        speak: false,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -72,6 +96,16 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
                 }
                 a.listen = Some(n);
             }
+            "--live" => {
+                let n: u64 = value()?.parse().map_err(|_| "live needs a number of seconds")?;
+                if n == 0 || n > MAX_LIVE_SECONDS {
+                    return Err(format!("live takes 1 to {MAX_LIVE_SECONDS} seconds"));
+                }
+                a.live = Some(n);
+            }
+            "--live-provider" => a.live_provider = Some(value()?),
+            "--live-file" => a.live_file = Some(value()?),
+            "--speak" => a.speak = true,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
@@ -83,14 +117,20 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     if a.text.as_ref().is_some_and(|text| text.trim().is_empty()) {
         return Err("--text needs a non-empty request".into());
     }
-    let requests = [a.text.is_some(), a.voice_file.is_some(), a.listen.is_some()];
+    let requests = [a.text.is_some(), a.voice_file.is_some(), a.listen.is_some(), a.live.is_some()];
     if requests.iter().filter(|r| **r).count() > 1 {
-        return Err("give one request: --text, --voice-file or --listen".into());
+        return Err("give one request: --text, --voice-file, --listen or --live".into());
+    }
+    if a.live.is_none() && (a.live_provider.is_some() || a.live_file.is_some() || a.speak) {
+        return Err("--live-provider, --live-file and --speak go with --live".into());
+    }
+    if a.live_provider.as_ref().is_some_and(|p| p.trim().is_empty()) {
+        return Err("--live-provider needs a name".into());
     }
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT | --voice-file WAV | --listen SECONDS] [--mode dry-run|background|guide] [--private NAME] [--seconds N]";
+pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT | --voice-file WAV | --listen SECONDS | --live SECONDS [--live-provider SPEC] [--live-file WAV] [--speak]] [--mode dry-run|background|guide] [--private NAME] [--seconds N]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -156,6 +196,37 @@ pub struct RunHooks {
     /// The overlay that draws the v1 marks (circle, arrow, highlight,
     /// clear). None: they are acknowledged as no input.
     pub marks: Option<Box<dyn crate::backend::MarkLayer>>,
+    /// The OS microphone for `--live`, streaming. None: only `--live-file`.
+    pub live_mic: Option<LiveMic>,
+    /// Plays the live model's voice (`--speak`). None: transcripts only.
+    pub speaker: Option<Box<dyn crate::backend::Speaker>>,
+    /// Set to end a live run (the OS client sets it on Enter, the tray on
+    /// its Live menu item).
+    pub stop: Arc<AtomicBool>,
+}
+
+/// The streaming microphone of a live run: each call returns the PCM16
+/// 24 kHz mono recorded since the last call (maybe none) and never waits.
+/// The device opens on the first call and closes when this is dropped.
+pub type LiveMic = Box<dyn FnMut() -> Result<Vec<u8>, String>>;
+
+/// A WAV streamed as if it were the microphone: as much of it as the time
+/// since the first call covers, then silence (so a live model hears the end
+/// of what was said).
+pub fn file_mic(pcm: Vec<u8>, mut elapsed: impl FnMut() -> Duration + 'static) -> LiveMic {
+    let mut sent = 0usize;
+    Box::new(move || {
+        let due = (elapsed().as_secs_f64() * audio::RATE as f64) as usize * 2;
+        let end = due.max(sent);
+        let from = sent;
+        sent = end;
+        let mut out = Vec::with_capacity(end - from);
+        if from < pcm.len() {
+            out.extend_from_slice(&pcm[from..end.min(pcm.len())]);
+        }
+        out.resize(end - from, 0);
+        Ok(out)
+    })
 }
 
 /// Records one spoken request (PCM16 24 kHz mono, see [`crate::audio`]).
@@ -205,6 +276,9 @@ impl RunHooks {
             microphone: None,
             consent: None,
             marks: None,
+            live_mic: None,
+            speaker: None,
+            stop: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -246,7 +320,7 @@ pub fn run_with_output(
     mut output: impl FnMut(String),
 ) -> Result<(), String> {
     let mut hooks = hooks;
-    let asks = a.text.is_some() || a.voice_file.is_some() || a.listen.is_some();
+    let asks = a.text.is_some() || a.voice_file.is_some() || a.listen.is_some() || a.live.is_some();
     // Don't submit a task the client would abandon at once.
     if asks && a.seconds == 0 {
         return Err(TASK_TIMEOUT.into());
@@ -255,7 +329,25 @@ pub fn run_with_output(
         return Err(DRIVE_REFUSED.into());
     }
     let request = request(a, &mut hooks.microphone, &mut output)?;
+    // Live: the file or the microphone, checked before anything is shared.
+    let live_mic = match (a.live, &a.live_file) {
+        (None, _) => None,
+        (Some(_), Some(path)) => {
+            let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+            let pcm = audio::to_brain_pcm(&audio::parse_wav(&bytes).map_err(|e| format!("{path}: {e}"))?);
+            output(format!("live: streaming {:.1} s from {path}, then silence", audio::seconds(&pcm)));
+            let mut first: Option<Instant> = None;
+            Some(file_mic(pcm, move || first.get_or_insert_with(Instant::now).elapsed()))
+        }
+        (Some(_), None) => Some(
+            hooks
+                .live_mic
+                .take()
+                .ok_or("this client has no microphone backend; use --live-file")?,
+        ),
+    };
     let mut cfg = ClientConfig::new(client_name);
+    cfg.live = live_mic.is_some();
     cfg.mode = a.mode;
     cfg.owner_token = owner_token(std::env::var(OWNER_TOKEN_ENV).ok());
     if let Some(name) = &a.private {
@@ -298,12 +390,27 @@ pub fn run_with_output(
     if let Some(layer) = hooks.marks {
         c.set_marks(layer);
     }
+    if a.speak
+        && let Some(sp) = hooks.speaker
+    {
+        c.set_speaker(sp);
+    }
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));
     c.capture_once()?;
-    let outcome = match request {
-        None => Ok(()), // a connection check
-        Some(req) => {
+    let outcome = match (request, live_mic) {
+        (_, Some(mic)) => run_live(
+            &mut c,
+            a,
+            LiveRun {
+                mic,
+                stop: hooks.stop.clone(),
+                budget: Duration::from_secs(a.live.unwrap_or(0)),
+            },
+            &mut output,
+        ),
+        (None, None) => Ok(()), // a connection check
+        (Some(req), None) => {
             match req {
                 Request::Text(text) => c.send_text(&text)?,
                 Request::Voice(pcm) => c.send_audio(&pcm)?,
@@ -388,6 +495,112 @@ fn wait_for_task<T: Transport>(
         }
     }
     Err(TASK_TIMEOUT.into())
+}
+
+/// What a live run needs besides the session.
+struct LiveRun {
+    mic: LiveMic,
+    stop: Arc<AtomicBool>,
+    budget: Duration,
+}
+
+/// The brain answers `live.start` within this time, on or off with a reason.
+const LIVE_START_WAIT: Duration = Duration::from_secs(20);
+/// After `live.stop`, how long to wait for the brain's `live.state` off.
+const LIVE_STOP_WAIT: Duration = Duration::from_secs(3);
+
+/// One frame every 1/fps seconds, between 4 a second and one every 2 s
+/// (the brain keeps only the newest and paces what goes to the model).
+pub fn live_frame_gap(fps: Option<f64>) -> Duration {
+    let fps = fps.filter(|f| f.is_finite() && *f > 0.0).unwrap_or(1.0);
+    Duration::from_secs_f64((1.0 / fps).clamp(0.25, 2.0))
+}
+
+/// Start Live, stream the microphone and frames, run the brain's commands
+/// and print the conversation, until the budget is spent, `stop` is set,
+/// Esc twice, or the brain ends the session. A session that never started,
+/// or that the brain ended with an error, is an error.
+fn run_live<T: Transport>(
+    c: &mut Client<T>,
+    a: &Args,
+    mut run: LiveRun,
+    output: &mut impl FnMut(String),
+) -> Result<(), String> {
+    c.start_live(a.live_provider.as_deref(), a.speak)?;
+    let start = Instant::now();
+    let mut on = false;
+    let mut gap = live_frame_gap(None);
+    let mut last_frame = Instant::now();
+    let mut ended: Option<Result<(), String>> = None;
+    while ended.is_none() {
+        if start.elapsed() >= run.budget {
+            output("live: time is up".into());
+            break;
+        }
+        if run.stop.load(Ordering::SeqCst) {
+            output("live: stopped".into());
+            break;
+        }
+        c.poll_user()?;
+        if c.stopped() {
+            return Ok(()); // Esc twice: the brain ends the live session itself
+        }
+        // Read the microphone every turn so the device never overflows;
+        // the session drops it until Live is on.
+        let pcm = (run.mic)()?;
+        c.stream_audio(&pcm)?;
+        let event = c.pump(Duration::from_millis(40))?;
+        if c.stopped() {
+            return Ok(());
+        }
+        match event {
+            Some(BrainEvent::LiveState(l)) if l.on => {
+                on = true;
+                gap = live_frame_gap(l.fps);
+                c.consent_status("acting", "Live");
+                output(format!(
+                    "live on: {}{}",
+                    l.provider.as_deref().unwrap_or("?"),
+                    l.fps.map(|f| format!(", {f} fps")).unwrap_or_default()
+                ));
+            }
+            Some(BrainEvent::LiveState(l)) => {
+                ended = Some(match l.error {
+                    Some(e) => Err(format!("live: {e}")),
+                    None if on => Ok(()),
+                    None => Err("live: the brain did not start it".into()),
+                });
+            }
+            Some(BrainEvent::LiveTranscript(t)) if t.is_final && !t.text.trim().is_empty() => {
+                let who = if t.role == "user" { "you" } else { "freefall" };
+                output(format!("{who}: {}", t.text.trim()));
+            }
+            Some(BrainEvent::Say(s)) => output(format!("say: {}", s.text)),
+            Some(BrainEvent::Error(e)) => output(format!("brain error {}: {}", e.code, e.message)),
+            _ => {}
+        }
+        if !on && start.elapsed() >= LIVE_START_WAIT && ended.is_none() {
+            ended = Some(Err("live: no answer to live.start".into()));
+        }
+        if last_frame.elapsed() >= gap {
+            c.capture_once()?;
+            last_frame = Instant::now();
+        }
+    }
+    if let Some(result) = ended {
+        return result; // the brain already ended it
+    }
+    c.stop_live()?;
+    let deadline = Instant::now() + LIVE_STOP_WAIT;
+    while Instant::now() < deadline {
+        if let Some(BrainEvent::LiveState(l)) = c.pump(Duration::from_millis(100))?
+            && !l.on
+        {
+            break;
+        }
+    }
+    output("live off".into());
+    Ok(())
 }
 
 #[cfg(test)]

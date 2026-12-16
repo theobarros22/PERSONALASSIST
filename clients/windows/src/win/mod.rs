@@ -10,6 +10,7 @@ pub mod mic;
 pub mod monitor;
 pub mod overlay;
 pub mod probe;
+pub mod speaker;
 pub mod tray;
 
 use freefall_client_core::backend::Backends;

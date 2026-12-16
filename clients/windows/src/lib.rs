@@ -48,6 +48,11 @@ pub fn disclosure(a: &Args) -> String {
         Some(name) => format!("only the windows of {name} (Private mode)"),
         None => "your full screen (display 1)".into(),
     };
+    let what = if a.live.is_some() && a.live_file.is_none() {
+        format!("{what} and your microphone (Live mode)")
+    } else {
+        what
+    };
     format!(
         "Freefall is sharing {what} with the brain at {} until this run ends. \
          Windows draws a yellow border around what is shared. Press Esc twice to stop everything. \
@@ -119,10 +124,42 @@ fn real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
         microphone: Some(Box::new(win::mic::record_request)),
         consent: Some(Box::new(consent_ui::OverlayConsent::new(screen))),
         marks: Some(Box::new(win::overlay::WinMarks)),
+        live_mic: Some(win::mic::live_mic()),
+        speaker: if a.speak {
+            match win::speaker::WinSpeaker::start() {
+                Ok(s) => Some(Box::new(s)),
+                Err(e) => {
+                    eprintln!("{e}: Live goes on without the voice");
+                    None
+                }
+            }
+        } else {
+            None
+        },
+        stop: live_stop_on_enter(a),
     };
     let result = runner::run_with_output(CLIENT_NAME, a, backends, hooks, output);
     win::overlay::linger();
     result
+}
+
+/// A live run ends when a line arrives on stdin (Enter in a terminal; the
+/// tray writes one to its Live child). An empty or closed stdin never stops
+/// it: then the time limit, Esc twice or the tray's job object does.
+#[cfg(windows)]
+fn live_stop_on_enter(a: &Args) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    use std::io::BufRead;
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    if a.live.is_some() {
+        let flag = stop.clone();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            if matches!(std::io::stdin().lock().read_line(&mut line), Ok(n) if n > 0) {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+    }
+    stop
 }
 
 /// `--tray`: the icon by the clock and push to talk (Windows only).
@@ -153,13 +190,7 @@ fn run_tray(_: tray::TrayArgs) -> Result<(), String> {
 
 #[cfg(not(windows))]
 fn real(_: &Args, _: impl FnMut(String)) -> Result<(), String> {
-    let _ = RunHooks {
-        target: FAKE_TARGET,
-        user_events: Box::new(Vec::new),
-        microphone: None,
-        consent: None,
-        marks: None,
-    };
+    let _ = RunHooks::fake();
     Err("the real Windows backends run on Windows only; use --fake here".into())
 }
 
@@ -178,6 +209,10 @@ mod tests {
         );
         let private = runner::parse_args(&["--private".to_string(), "notepad".to_string()]).unwrap();
         assert!(disclosure(&private).contains("only the windows of notepad"));
+        let live = runner::parse_args(&["--live".to_string(), "60".to_string()]).unwrap();
+        assert!(disclosure(&live).contains("your microphone (Live mode)"));
+        let file = runner::parse_args(&["--live", "60", "--live-file", "a.wav"].map(String::from)).unwrap();
+        assert!(!disclosure(&file).contains("microphone"));
     }
 
     #[test]

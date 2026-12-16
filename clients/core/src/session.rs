@@ -38,6 +38,8 @@ pub struct ClientConfig {
     /// brain (FREEFALL_OWNER_TOKEN), so the brain honours this session's Drive
     /// consent. None: the brain only allows what its own config allows.
     pub owner_token: Option<String>,
+    /// The client can stream its microphone to a live session (`live`).
+    pub live: bool,
 }
 
 impl ClientConfig {
@@ -50,6 +52,7 @@ impl ClientConfig {
             confirm: ConfirmPolicy::Deny,
             platform: platform_of(client_name).map(str::to_string),
             owner_token: None,
+            live: false,
         }
     }
 }
@@ -93,6 +96,10 @@ pub struct Client<T: Transport> {
     /// The overlay that draws the v1 marks. None: they are acknowledged as
     /// no input, as before.
     marks: Option<Box<dyn crate::backend::MarkLayer>>,
+    /// Plays the live model's voice. None: transcripts only.
+    speaker: Option<Box<dyn crate::backend::Speaker>>,
+    /// The live session as the brain last reported it (None: off).
+    live: Option<LiveState>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -125,6 +132,8 @@ impl<T: Transport> Client<T> {
             monitor: None,
             consent: None,
             marks: None,
+            speaker: None,
+            live: None,
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -166,6 +175,12 @@ impl<T: Transport> Client<T> {
         }
         if self.marks.is_some() {
             capabilities.push(CAPABILITIES[2].to_string()); // the full draw grammar needs an overlay
+        }
+        if self.cfg.live {
+            capabilities.push(CAPABILITIES[3].to_string()); // the microphone streams to a live session
+        }
+        if self.speaker.is_some() {
+            capabilities.push(CAPABILITIES[4].to_string()); // the live model's voice is played
         }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
@@ -220,6 +235,60 @@ impl<T: Transport> Client<T> {
             self.t.send_binary(frame)?;
         }
         self.send(ev::INPUT_AUDIO_END, &json!({}))
+    }
+
+    /// Start the always-on live session: the brain answers with `live.state`
+    /// (on, or off with the reason). `provider` None: the brain's choice. The
+    /// voice is asked for only when there is a speaker to play it.
+    pub fn start_live(&mut self, provider: Option<&str>, speak: bool) -> Result<(), String> {
+        if self.stopped {
+            return Err("stopped: Esc pressed twice".into());
+        }
+        let start = LiveStart {
+            provider: provider.map(str::to_string),
+            speak: speak && self.speaker.is_some(),
+        };
+        self.send(ev::LIVE_START, &start)
+    }
+
+    /// End the live session. The brain confirms with `live.state` off.
+    pub fn stop_live(&mut self) -> Result<(), String> {
+        if let Some(sp) = self.speaker.as_mut() {
+            sp.flush();
+        }
+        self.send(ev::LIVE_STOP, &json!({}))
+    }
+
+    /// The live session as the brain last reported it.
+    pub fn live(&self) -> Option<&LiveState> {
+        self.live.as_ref()
+    }
+
+    /// Microphone audio for the live session, as it comes: PCM16 24 kHz mono
+    /// in 100 ms `AudioIn` frames, no `input.audio.end`. Dropped while the
+    /// session is not on (the brain would keep it as a push-to-talk clip)
+    /// and after Esc twice. Returns whether it was sent.
+    pub fn stream_audio(&mut self, pcm: &[u8]) -> Result<bool, String> {
+        if self.stopped || self.live.is_none() || pcm.is_empty() {
+            return Ok(false);
+        }
+        // An odd byte would make the brain refuse the frame (invalid PCM16).
+        for chunk in pcm[..pcm.len() / 2 * 2].chunks(audio::CHUNK_BYTES) {
+            self.audio_seq += 1;
+            let frame = media::encode(MediaKind::AudioIn, self.now(), self.audio_seq, chunk);
+            self.t.send_binary(frame)?;
+        }
+        Ok(true)
+    }
+
+    pub fn set_speaker(&mut self, speaker: Box<dyn crate::backend::Speaker>) {
+        self.speaker = Some(speaker);
+    }
+
+    fn quiet(&mut self) {
+        if let Some(sp) = self.speaker.as_mut() {
+            sp.flush();
+        }
     }
 
     /// Capture and send one frame if the scope allows it, then the target's
@@ -331,7 +400,17 @@ impl<T: Transport> Client<T> {
         let text = match self.t.recv(timeout)? {
             // Only when nothing has arrived: a stop already sent comes first.
             None => return self.run_queue().map(|_| None),
-            Some(Incoming::Binary(_)) => return Ok(None), // agent voice: not in this skeleton
+            Some(Incoming::Binary(frame)) => {
+                // The live model's voice; nothing else comes this way.
+                if let Ok((MediaKind::VoiceOut, _, _, pcm)) = media::decode(&frame)
+                    && !self.stopped
+                    && self.live.is_some()
+                    && let Some(sp) = self.speaker.as_mut()
+                {
+                    sp.play(pcm);
+                }
+                return Ok(None);
+            }
             Some(Incoming::Closed) => return Err("brain closed the session".into()),
             Some(Incoming::Text(t)) => t,
         };
@@ -401,7 +480,18 @@ impl<T: Transport> Client<T> {
                     },
                 )?;
             }
-            BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
+            BrainEvent::LiveState(l) => {
+                if !l.on {
+                    self.quiet();
+                }
+                self.live = l.on.then(|| l.clone());
+            }
+            // The user talked over the agent: what it was saying goes at once.
+            BrainEvent::LiveActivity(a) if a.interrupted == Some(true) => self.quiet(),
+            BrainEvent::TaskUpdated(_)
+            | BrainEvent::LiveTranscript(_)
+            | BrainEvent::LiveActivity(_)
+            | BrainEvent::Other(_) => {}
         }
         Ok(())
     }
@@ -838,7 +928,9 @@ impl<T: Transport> Client<T> {
             Decision::Ignore => return Ok(d),
             Decision::Interrupt => NackScope::UserInput,
             Decision::KillAll => {
+                // The brain ends the live session on this nack; the voice stops now.
                 self.stopped = true;
+                self.quiet();
                 NackScope::Escape
             }
         };
