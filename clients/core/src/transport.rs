@@ -94,8 +94,14 @@ impl WsTransport {
         };
         let home = std::env::home_dir().ok_or("cannot locate the user home directory")?;
         let token_path = home.join(".freefall").join(format!("session-{}.token", addr.port()));
-        let token = std::fs::read_to_string(token_path)
-            .map_err(|_| "cannot read the brain session token; start the local brain first")?;
+        // Something listens, so this is a failed handshake, not a missing
+        // brain: say so rather than "start the brain" (public #1213).
+        let token = std::fs::read_to_string(token_path).map_err(|_| {
+            format!(
+                "handshake failed: no session token for port {}: the program listening there is not a brain this user started",
+                addr.port()
+            )
+        })?;
         let token = token.trim();
         if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("invalid brain session token file".into());

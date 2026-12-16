@@ -16,6 +16,7 @@ pub mod media;
 pub mod plan;
 pub mod privacy;
 pub use freefall_protocol as protocol;
+pub mod owner;
 pub mod runner;
 pub mod safety;
 pub mod session;
