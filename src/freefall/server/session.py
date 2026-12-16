@@ -902,6 +902,9 @@ class Session:
             intent = instant.match(
                 text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app
             )
+            if intent is None:
+                intent = instant.exact_label_click(text, self.elements.latest, self.ring.newest(),
+                                                   enabled=self.cfg.instant.get("exact_label_click", False))
             if intent is not None:
                 return self.start_instant(text, intent, mode, decider, user=user)
         self.require_key(provider or self.cfg.provider)
@@ -1044,6 +1047,10 @@ class Session:
                 frame = self.ring.newest() or await self.ring.wait_first()
                 if frame is None:
                     raise instant.InstantError("No screen frame yet: Freefall needs Screen Recording to act.")
+                if intent.kind == "label_click" and instant.exact_label_click(
+                    t.title, self.elements.latest, frame, enabled=self.cfg.instant.get("exact_label_click", False)
+                ) != intent:
+                    raise instant.InstantError("Accessibility target changed; please try again.")
                 lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
                 b = self.brain(decider=decider, model=NoModel())
                 await self.publish_tasks()

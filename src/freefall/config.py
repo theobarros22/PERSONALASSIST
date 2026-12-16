@@ -174,6 +174,9 @@ class Config:
     decider: str = "openai:gpt-6-luna"
     dry_run: bool = True
 
+    # Optional instant commands, disabled by default.
+    instant: dict[str, Any] = field(default_factory=lambda: {"exact_label_click": False})
+
     # capture
     max_edge: int = 1280
     fps: float = 4.0
@@ -380,6 +383,10 @@ def _apply(cfg: Config, data: dict[str, Any]) -> None:
                     cfg.set_key_env(vendor, env_name)
             else:
                 cfg.base_urls.update(value)
+        elif key == "instant":
+            if not isinstance(value, dict) or set(value) - {"exact_label_click"} or ("exact_label_click" in value and type(value["exact_label_click"]) is not bool):
+                raise ValueError("config instant.exact_label_click must be a boolean")
+            cfg.instant.update(value)
         elif key == "ollama":
             cfg.ollama.update(_checked_ollama(value))
         elif key in names:
