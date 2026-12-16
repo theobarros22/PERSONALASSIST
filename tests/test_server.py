@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Freefall contributors
+# SPDX-License-Identifier: MIT
+
 """No TCP, external services or real OS input. Exercise actual WebSocket frames."""
 
 import asyncio
@@ -273,6 +276,7 @@ def test_region_freshness():
 
 
 def test_brain_rejects_browser_origins_and_bad_handshakes(monkeypatch):
+    import sys
     from pathlib import Path
     from websockets.asyncio.client import connect
     from websockets.asyncio.server import serve as listen
@@ -290,14 +294,27 @@ def test_brain_rejects_browser_origins_and_bad_handshakes(monkeypatch):
 
         monkeypatch.setattr(server, "listen", capture_port)
         monkeypatch.setattr(server, "socket_path", lambda port: Path(directory) / "test.sock")
-        task = asyncio.create_task(server.serve("127.0.0.1", 0, Config()))
+        task = asyncio.create_task(server.serve("127.0.0.1", 0, Config(provider="fake", decider="fake")))
         try:
             uri = f"ws://127.0.0.1:{await asyncio.wait_for(ready, 5)}/v1/session"
+            token_path = Path(directory) / f"session-{await ready}.token"
+            token = token_path.read_text(encoding="ascii")
+            if sys.platform != "win32":
+                assert token_path.stat().st_mode & 0o777 == 0o600
+            headers = {"Authorization": f"Bearer {token}"}
+            wrong = ("0" if token[0] != "0" else "1") + token[1:]
+            for rejected in (None, {"Authorization": f"Bearer {wrong}"}):
+                with pytest.raises(InvalidStatus) as error:
+                    await connect(uri, additional_headers=rejected, proxy=None)
+                assert error.value.response.status_code == 401
             with pytest.raises(InvalidStatus) as error:
-                await connect(uri, origin="https://example.invalid", proxy=None)
+                await connect(uri, origin="https://example.invalid", additional_headers=headers, proxy=None)
             assert error.value.response.status_code == 403
+            async with connect(uri, additional_headers=headers, proxy=None) as ws:
+                await send(ws, "session.create", mode="dry-run", modes=["dry-run"])
+                await until(ws, "session.created")
             for bad in (b"{}", '{"type":"session.create","data":null}', "[" * 2000):
-                async with connect(uri, proxy=None) as ws:
+                async with connect(uri, additional_headers=headers, proxy=None) as ws:
                     await ws.send(bad)
                     with pytest.raises(ConnectionClosedError):
                         await ws.recv()
@@ -308,6 +325,14 @@ def test_brain_rejects_browser_origins_and_bad_handshakes(monkeypatch):
 
     with socket_dir() as directory:
         asyncio.run(run())
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "127.0.0.2", "::1", "localhost"])
+def test_session_rejects_other_bind_hosts(host):
+    from freefall.server import serve
+
+    with pytest.raises(ValueError, match="must bind"):
+        asyncio.run(serve(host, 0, Config()))
 
 
 def test_http_auth(monkeypatch):

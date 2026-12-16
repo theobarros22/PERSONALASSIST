@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Freefall contributors
+# SPDX-License-Identifier: MIT
+
 """WebSocket sessions and an owner-only local control channel.
 
 POSIX uses a unix socket in ~/.freefall (0700). Windows has no asyncio unix
@@ -7,14 +10,18 @@ user profile's ACLs, and every request must carry that token.
 """
 
 import asyncio
+import csv
 import hmac
 import json
 import logging
 import os
 import secrets
 import struct
+import subprocess
 import sys
 import tempfile
+from contextlib import asynccontextmanager
+from http import HTTPStatus
 from pathlib import Path
 
 from websockets.asyncio.server import serve as listen
@@ -172,15 +179,76 @@ class _ProbeFilter(logging.Filter):
 
 def ws_logger() -> logging.Logger:
     log = logging.getLogger("freefall.server.ws")
+    # websockets logs raw handshake headers at DEBUG.
+    log.setLevel(logging.WARNING)
     if not any(isinstance(f, _ProbeFilter) for f in log.filters):
         log.addFilter(_ProbeFilter())
     return log
 
 
+def _publish_session_token(path, token):
+    # mkstemp creates a POSIX 0600 file. On Windows, replace inherited
+    # permissions before writing any secret into the temporary file.
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=".session-")
+    tmp = Path(name)
+    try:
+        os.close(fd)
+        if sys.platform == "win32":
+            system = Path(os.environ["SystemRoot"]) / "System32"
+            owner = subprocess.check_output(
+                [system / "whoami.exe", "/user", "/fo", "csv", "/nh"],
+                text=True, timeout=10, stderr=subprocess.DEVNULL,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+            sid = next(csv.reader(owner.splitlines()))[1]
+            subprocess.run(
+                [system / "icacls.exe", tmp, "/inheritance:r", "/grant:r", f"*{sid}:F"],
+                check=True, timeout=10, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+        with tmp.open("w", encoding="ascii") as file:
+            file.write(token)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+@asynccontextmanager
+async def session_listener(hub, host, port, directory):
+    if host != "127.0.0.1":
+        raise ValueError("session server must bind to 127.0.0.1")
+
+    token = secrets.token_hex(32)
+    expected = ("Bearer " + token).encode("ascii")
+
+    def authenticate(connection, request):
+        if request.path != "/v1/session":
+            return connection.respond(HTTPStatus.NOT_FOUND, "Not found")
+        values = request.headers.get_all("Authorization")
+        if len(values) != 1 or not hmac.compare_digest(values[0].encode("utf-8"), expected):
+            return connection.respond(HTTPStatus.UNAUTHORIZED, "Unauthorized")
+        return None
+
+    async with listen(
+        hub.websocket, host, port, max_size=8 << 20, origins=[None],
+        logger=ws_logger(), process_request=authenticate, start_serving=False,
+    ) as listener:
+        actual_port = listener.sockets[0].getsockname()[1]
+        token_path = directory / f"session-{actual_port}.token"
+        _publish_session_token(token_path, token)
+        try:
+            await listener.start_serving()
+            yield listener
+        finally:
+            token_path.unlink(missing_ok=True)
+
+
 async def serve(host, port, cfg):
+    if host != "127.0.0.1":
+        raise ValueError("session server must bind to 127.0.0.1")
     hub = Hub(cfg)
     path = socket_path(port)
-    async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):
+    async with session_listener(hub, host, port, path.parent):
         if sys.platform == "win32":
             control = await _start_windows_control(hub, path)
         else:

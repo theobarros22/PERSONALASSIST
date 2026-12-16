@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Freefall contributors
+// SPDX-License-Identifier: MIT
+
 import Foundation
 import FreefallCore
 
@@ -18,7 +21,30 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
     public init(url: URL) { self.url = url }
 
     public func connect() {
-        let t = session.webSocketTask(with: url)
+        guard var endpoint = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              url.scheme == "ws", ["127.0.0.1", "localhost"].contains(url.host?.lowercased() ?? ""), url.user == nil,
+              url.password == nil, url.path == "/v1/session" else {
+            DispatchQueue.main.async { self.onClose?("Use ws://127.0.0.1 for the local brain") }
+            return
+        }
+        let tokenURL = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".freefall/session-\(url.port ?? 80).token")
+        guard let contents = try? String(contentsOf: tokenURL, encoding: .utf8) else {
+            DispatchQueue.main.async { self.onClose?("Cannot read the brain session token. Start the local brain first.") }
+            return
+        }
+        let token = contents.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard token.utf8.count == 64, token.utf8.allSatisfy({
+            (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0)
+        }) else {
+            DispatchQueue.main.async { self.onClose?("Invalid brain session token file") }
+            return
+        }
+        endpoint.host = "127.0.0.1"
+        guard let target = endpoint.url else { return }
+        var request = URLRequest(url: target)
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let t = session.webSocketTask(with: request)
         t.maximumMessageSize = 16 << 20
         task = t
         t.resume()
@@ -71,6 +97,14 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
         isOpen = false
         task = nil
         DispatchQueue.main.async { self.onClose?(why) }
+    }
+
+    public func urlSession(_ session: URLSession, task: URLSessionTask,
+                           willPerformHTTPRedirection response: HTTPURLResponse,
+                           newRequest request: URLRequest,
+                           completionHandler: @escaping (URLRequest?) -> Void)
+    {
+        completionHandler(nil)
     }
 
     public func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
