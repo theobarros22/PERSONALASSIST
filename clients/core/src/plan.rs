@@ -80,6 +80,24 @@ impl fmt::Display for PlannedEvent {
     }
 }
 
+/// One wheel notch in the brain's units: 3 lines of 40 px of the screenshot
+/// (`NOTCH_PX` in the brain's instant commands). `scroll X Y DX DY` is a
+/// distance in screenshot pixels, DY > 0 down and DX > 0 right; the macOS
+/// app turns it into lines of 40 px the same way.
+pub const NOTCH_PX: i64 = 120;
+
+/// Wheel notches for a scroll distance in screenshot pixels: rounded to the
+/// nearest notch, at least one for any distance that is not zero, same sign.
+pub fn scroll_notches(px: i64) -> i64 {
+    if px == 0 {
+        return 0;
+    }
+    let notch = NOTCH_PX.unsigned_abs();
+    let n = (px.unsigned_abs() / notch + u64::from(px.unsigned_abs() % notch >= notch / 2)).clamp(1, i64::MAX as u64)
+        as i64;
+    if px < 0 { -n } else { n }
+}
+
 /// What the agent holds down after the events it posted (drive mode): keys
 /// pressed and not released (`hold control`), and mouse buttons. Input
 /// backends keep one, leave these out of the "user holds a modifier" check,
@@ -315,5 +333,23 @@ mod tests {
         assert_eq!(h.keys(), ["shift"]);
         h.clear();
         assert!(h.is_empty() && h.release_events().is_empty());
+    }
+
+    #[cfg(test)]
+    mod scroll_tests {
+        use super::*;
+
+        #[test]
+        fn scroll_pixels_become_notches() {
+            assert_eq!(scroll_notches(0), 0);
+            assert_eq!(scroll_notches(360), 3, "instant 'scroll down': 3 notches of 120 px");
+            assert_eq!(scroll_notches(-120), -1);
+            assert_eq!(scroll_notches(1), 1, "a small scroll still moves");
+            assert_eq!(scroll_notches(-2), -1);
+            assert_eq!(scroll_notches(179), 1);
+            assert_eq!(scroll_notches(180), 2);
+            assert_eq!(scroll_notches(i64::MIN), -(i64::MAX / 120), "no overflow");
+            assert!(scroll_notches(i64::MAX) > 0);
+        }
     }
 }

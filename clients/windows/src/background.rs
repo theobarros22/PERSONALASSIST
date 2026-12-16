@@ -92,14 +92,12 @@ pub fn messages(events: &[PlannedEvent]) -> Result<Vec<Msg>, String> {
             }
             PlannedEvent::Scroll { dx, dy } => {
                 let (x, y) = at.ok_or("bad_command: no point for the scroll")?;
-                // Same signs as drive mode's SendInput records (keys::records).
-                for (msg, lines) in [(WM_MOUSEWHEEL, *dy), (WM_MOUSEHWHEEL, -*dx)] {
-                    if lines == 0 {
-                        continue;
+                // The same numbers as drive mode's SendInput records (keys::records).
+                let (vertical, horizontal) = keys::wheel_data(*dx, *dy)?;
+                for (msg, delta) in [(WM_MOUSEWHEEL, vertical), (WM_MOUSEHWHEEL, horizontal)] {
+                    if delta != 0 {
+                        out.push(Msg::Wheel { msg, x, y, delta });
                     }
-                    let delta = lines * keys::WHEEL_DELTA;
-                    let delta = i16::try_from(delta).map_err(|_| "scroll distance exceeds the Windows wheel range")?;
-                    out.push(Msg::Wheel { msg, x, y, delta });
                 }
             }
             PlannedEvent::KeyDown { key } | PlannedEvent::KeyUp { key } => {
@@ -239,13 +237,13 @@ mod tests {
                     msg: WM_MOUSEWHEEL,
                     x: 1.0,
                     y: 2.0,
-                    delta: -240
+                    delta: 120
                 },
                 Msg::Wheel {
                     msg: WM_MOUSEHWHEEL,
                     x: 1.0,
                     y: 2.0,
-                    delta: -120
+                    delta: 120
                 },
             ]
         );
@@ -256,7 +254,7 @@ mod tests {
             keys::Record::Mouse {
                 dx: 0,
                 dy: 0,
-                data: -240,
+                data: 120,
                 flags: keys::MOUSEEVENTF_WHEEL
             }
         );
@@ -265,7 +263,7 @@ mod tests {
             keys::Record::Mouse {
                 dx: 0,
                 dy: 0,
-                data: -120,
+                data: 120,
                 flags: keys::MOUSEEVENTF_HWHEEL
             }
         );
