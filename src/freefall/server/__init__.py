@@ -48,10 +48,33 @@ def socket_path(port):
     return directory / f"control-{port}.sock"
 
 
+# The app that starts this brain puts a fresh random token here (public
+# #958). Read once and removed from the environment, so programs the brain
+# starts never inherit it; never logged, never written anywhere.
+OWNER_TOKEN_ENV = "FREEFALL_OWNER_TOKEN"
+
+
+def take_owner_token() -> str | None:
+    token = os.environ.pop(OWNER_TOKEN_ENV, None)
+    return token if token and len(token) >= 32 else None
+
+
 class Hub:
-    def __init__(self, cfg):
+    def __init__(self, cfg, owner_token=None):
         self.cfg = cfg
         self.sessions = set()
+        # A session that presents this token in session.create is the app
+        # that started the brain: it may set the user's settings (Drive,
+        # confirmations, the Live provider). Every other session can only
+        # make them stricter than the brain's own config.
+        self._owner_token = owner_token
+
+    def is_owner(self, data) -> bool:
+        presented = data.pop("owner_token", None)
+        token = self._owner_token
+        if token is None or not isinstance(presented, str):
+            return False
+        return hmac.compare_digest(presented.encode(), token.encode())
 
     async def websocket(self, ws):
         if ws.request.path != "/v1/session":
@@ -59,7 +82,8 @@ class Hub:
             return
         s = Session(self.cfg, ws)
         try:
-            raw = await asyncio.wait_for(ws.recv(), 10)
+            async with asyncio.timeout(10):
+                raw = await ws.recv()
             if not isinstance(raw, str):
                 raise ValueError
             first = json.loads(raw)
@@ -67,6 +91,7 @@ class Hub:
                 raise ValueError
             if first["type"] != "session.create":
                 raise ValueError
+            s.owner = self.is_owner(first["data"])  # pops the token before anything sees the data
             await s.create(first["data"])
             self.sessions.add(s)
             async for msg in ws:
@@ -102,7 +127,9 @@ class Hub:
 
     async def control(self, reader, writer, *, token=None):
         try:
-            req = json.loads(await asyncio.wait_for(reader.readline(), 5))
+            async with asyncio.timeout(5):
+                line = await reader.readline()
+            req = json.loads(line)
             if token is not None:  # Windows loopback port: anyone local can connect
                 presented = req.pop("token", None) if isinstance(req, dict) else None
                 if not isinstance(presented, str) or not hmac.compare_digest(presented, token):
@@ -257,7 +284,7 @@ async def session_listener(hub, host, port, directory):
 async def serve(host, port, cfg):
     if host != "127.0.0.1":
         raise ValueError("session server must bind to 127.0.0.1")
-    hub = Hub(cfg)
+    hub = Hub(cfg, owner_token=take_owner_token())
     path = socket_path(port)
     async with session_listener(hub, host, port, path.parent):
         if sys.platform == "win32":
