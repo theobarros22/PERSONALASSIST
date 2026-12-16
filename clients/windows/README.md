@@ -170,3 +170,9 @@ not sign, upload or publish. The `windows-msi` CI job runs it when the
 ```
 pwsh clients/windows/packaging/build-msi.ps1 -PythonUrl <install_only archive URL> -PythonSha256 <hex>
 ```
+
+## Manual confirmation card on Windows
+
+Run `clients/scripts/manual_confirm_notepad.ps1 -Python <python.exe> -Client <freefall-windows.exe>` in PowerShell 7 on an interactive desktop, after closing other Notepad instances. The script opens an empty disposable file in a unique temporary directory and starts a loopback-only test brain. Focus the document before starting the client. The fixture forces a confirmation for exactly `type "FREEFALL CONFIRM TEST"` in a private background session bound to Notepad and denies other commands. No session handshake is modified.
+
+Run it four times, closing the document without saving between runs: approve and check that the marker appears once; deny and check the document stays empty; leave the card unanswered for 10 seconds and check it stays empty; press Esc twice while the card is displayed and check the session stops and the document stays empty. Record whether the card appeared and each outcome. The file is disposable; the script prints its directory for cleanup. This procedure uses real windows and input and was not run as part of the automated tests.
