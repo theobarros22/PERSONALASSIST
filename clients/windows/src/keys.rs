@@ -374,6 +374,18 @@ pub fn require_on_target(
     Ok(())
 }
 
+/// Whether a drive batch needs the bound app in front: anything but letting
+/// go (key up, button up) and pauses. A batch that only releases never
+/// brings a window forward.
+pub fn needs_front(events: &[PlannedEvent]) -> bool {
+    events.iter().any(|e| {
+        !matches!(
+            e,
+            PlannedEvent::KeyUp { .. } | PlannedEvent::MouseUp { .. } | PlannedEvent::Sleep { .. }
+        )
+    })
+}
+
 /// Drive mode, pure. Plans every event's records first (an unknown key
 /// refuses the whole batch before anything is sent), then sends them in
 /// SendInput batches split at sleeps. `send` returns how many records
@@ -616,6 +628,19 @@ pub fn records_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_batch_that_acts_brings_the_target_forward() {
+        use freefall_client_core::lines::Button;
+        assert!(!needs_front(&[]));
+        assert!(!needs_front(&[
+            PlannedEvent::KeyUp { key: "shift".into() },
+            PlannedEvent::MouseUp { button: Button::Left },
+            PlannedEvent::Sleep { ms: 10 },
+        ]));
+        assert!(needs_front(&[PlannedEvent::Unicode { text: "a".into() }]));
+        assert!(needs_front(&[PlannedEvent::MouseMove { x: 1.0, y: 2.0 }]));
+    }
 
     #[test]
     fn named_letters_function_and_layout_keys() {
