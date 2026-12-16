@@ -500,6 +500,76 @@ impl Paint<'_> {
             alpha * (hw - d + 0.5).clamp(0.0, 1.0)
         });
     }
+    /// An open polyline with round caps, fast for many segments: each
+    /// segment covers only its own box, and a pixel takes the strongest
+    /// coverage once (no darker joints where segments overlap).
+    fn ink(&mut self, pts: &[(f64, f64)], width: f64, rgb: u32, alpha: f64) {
+        if pts.is_empty() || alpha <= 0.002 {
+            return;
+        }
+        let pts: Vec<(f64, f64)> = if pts.len() == 1 {
+            vec![pts[0], pts[0]]
+        } else {
+            pts.to_vec()
+        };
+        let hw = width / 2.0;
+        let (mut l, mut t, mut r, mut b) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        for &(x, y) in &pts {
+            l = l.min(x);
+            t = t.min(y);
+            r = r.max(x);
+            b = b.max(y);
+        }
+        // Only the part on this surface.
+        let l0 = ((l - hw - 1.0).floor() as i32).max(self.ox);
+        let t0 = ((t - hw - 1.0).floor() as i32).max(self.oy);
+        let r0 = ((r + hw + 1.0).ceil() as i32).min(self.ox + self.w - 1);
+        let b0 = ((b + hw + 1.0).ceil() as i32).min(self.oy + self.h - 1);
+        if l0 > r0 || t0 > b0 {
+            return;
+        }
+        let bw = (r0 - l0 + 1) as usize;
+        let mut cov = vec![0f32; bw * (b0 - t0 + 1) as usize];
+        for sgm in pts.windows(2) {
+            let (a, c) = (sgm[0], sgm[1]);
+            let sx0 = ((a.0.min(c.0) - hw - 1.0).floor() as i32).max(l0);
+            let sy0 = ((a.1.min(c.1) - hw - 1.0).floor() as i32).max(t0);
+            let sx1 = ((a.0.max(c.0) + hw + 1.0).ceil() as i32).min(r0);
+            let sy1 = ((a.1.max(c.1) + hw + 1.0).ceil() as i32).min(b0);
+            for y in sy0..=sy1 {
+                for x in sx0..=sx1 {
+                    let d = seg_dist(a, c, x as f64 + 0.5, y as f64 + 0.5);
+                    let v = (hw - d + 0.5).clamp(0.0, 1.0) as f32;
+                    let i = (y - t0) as usize * bw + (x - l0) as usize;
+                    if v > cov[i] {
+                        cov[i] = v;
+                    }
+                }
+            }
+        }
+        self.bb.add(l0 as f64, t0 as f64, r0 as f64 + 1.0, b0 as f64 + 1.0);
+        for y in t0..=b0 {
+            for x in l0..=r0 {
+                let v = cov[(y - t0) as usize * bw + (x - l0) as usize];
+                if v > 0.0 {
+                    self.blend(x, y, rgb, alpha * v as f64);
+                }
+            }
+        }
+    }
+    /// A filled closed polygon.
+    fn polygon(&mut self, pts: &[(f64, f64)], rgb: u32, alpha: f64) {
+        let (mut l, mut t, mut r, mut b) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        for &(x, y) in pts {
+            l = l.min(x);
+            t = t.min(y);
+            r = r.max(x);
+            b = b.max(y);
+        }
+        self.fill(l - 1.0, t - 1.0, r + 1.0, b + 1.0, rgb, |x, y| {
+            alpha * (0.5 - signed_dist(pts, x, y)).clamp(0.0, 1.0)
+        });
+    }
     /// Text, cut off at x = clip_r.
     fn text(&mut self, x: f64, y: f64, t: &Text, rgb: u32, alpha: f64, clip_r: f64) {
         let (x0, y0) = (x.round() as i32, y.round() as i32);
@@ -644,7 +714,7 @@ impl Texts {
         if let Some(t) = self.0.get(&key) {
             return t.clone();
         }
-        if self.0.len() > 64 {
+        if self.0.len() > 256 {
             self.0.clear();
         }
         let mut t = render_text(s, px, weight);
@@ -1659,6 +1729,7 @@ fn run(rx: mpsc::Receiver<Event>) -> Result<(), String> {
         let mut clickable = false;
         let mut prev = BBox::EMPTY;
         let mut texts = Texts::default();
+        let mut wraps = Wraps::default();
         let mut last_top = Instant::now();
         let mut look = Look::read();
         let mut look_at = Instant::now();
@@ -1670,8 +1741,8 @@ fn run(rx: mpsc::Receiver<Event>) -> Result<(), String> {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
-            // Freefall: the brain's marks (super::marks) animate like the pill.
-            let marking = !super::marks::current(Instant::now()).is_empty();
+            // Freefall: the brain's drawings (super::marks) animate like the pill.
+            let marking = super::marks::any(Instant::now());
             // animating: one frame per display refresh; idle: wake for events
             let wait = if st.busy() || marking {
                 let _ = windows::Win32::Graphics::Dwm::DwmFlush();
@@ -1737,7 +1808,7 @@ fn run(rx: mpsc::Receiver<Event>) -> Result<(), String> {
             } else {
                 vec![]
             };
-            paint_marks(&mut p, now);
+            paint_drawings(&mut p, now, &mons, &mut texts, &mut wraps);
             // the card takes clicks on its own pixels (transparent pixels still pass through); otherwise click-through
             let want = !hits.is_empty();
             *HITS.lock().unwrap() = hits;
@@ -1818,41 +1889,463 @@ fn run(rx: mpsc::Receiver<Event>) -> Result<(), String> {
     }
 }
 
-/// Freefall: the brain's v1 marks (super::marks), drawn under nothing and
-/// over everything else on the overlay, in the accent blue with a white
-/// halo so they read on light and dark windows.
-fn paint_marks(p: &mut Paint, now: Instant) {
-    use freefall_client_core::plan::ScreenMark;
-    const BLUE: u32 = 0x0A84FF;
-    const WIDTH: f64 = 4.0;
-    const HALO: f64 = 3.0;
-    for (mark, a) in super::marks::current(now) {
-        match mark {
-            ScreenMark::Circle { cx, cy, r } => {
-                p.ring(cx, cy, r, WIDTH + HALO, 0xFFFFFF, 0.85 * a);
-                p.ring(cx, cy, r, WIDTH, BLUE, a);
-            }
-            ScreenMark::Rect { x, y, w, h } => {
-                p.round_rect(x, y, w, h, 6.0, BLUE, 0.12 * a);
-                let pts = [(x, y), (x + w, y), (x + w, y + h), (x, y + h), (x, y)];
-                p.stroke(&pts, WIDTH + HALO, 0xFFFFFF, 0.85 * a);
-                p.stroke(&pts, WIDTH, BLUE, a);
-            }
-            ScreenMark::Arrow { x1, y1, x2, y2 } => {
-                let (dx, dy) = (x2 - x1, y2 - y1);
-                let len = (dx * dx + dy * dy).sqrt().max(1.0);
-                let (ux, uy) = (dx / len, dy / len);
-                let head = 18.0_f64.min(len * 0.5);
-                // two barbs at +-28 degrees back from the tip
-                let (c, s) = (28f64.to_radians().cos(), 28f64.to_radians().sin());
-                let b1 = (x2 - head * (ux * c - uy * s), y2 - head * (uy * c + ux * s));
-                let b2 = (x2 - head * (ux * c + uy * s), y2 - head * (uy * c - ux * s));
-                for (width, rgb, alpha) in [(WIDTH + HALO, 0xFFFFFF, 0.85 * a), (WIDTH, BLUE, a)] {
-                    p.stroke(&[(x1, y1), (x2, y2)], width, rgb, alpha);
-                    p.stroke(&[b1, (x2, y2), b2], width, rgb, alpha);
+// ---------- Freefall: the brain's drawings (super::marks) ----------
+
+/// The drawings' default colour (the Mac app's accent).
+const DRAW_ACCENT: u32 = 0xFF6233;
+const CARD_INK: u32 = 0x1D1D1F;
+const CARD_DIM: u32 = 0x6E6E73;
+
+/// Wrapped lines of card and answer text, keyed by width, size and text.
+#[derive(Default)]
+struct Wraps(HashMap<String, std::rc::Rc<Vec<String>>>);
+impl Wraps {
+    /// `s` broken into lines no wider than max_w (words; a long word is cut).
+    fn get(&mut self, texts: &mut Texts, s: &str, px: i32, weight: i32, max_w: f64) -> std::rc::Rc<Vec<String>> {
+        let key = format!("{px}:{weight}:{}:{s}", max_w as i32);
+        if let Some(v) = self.0.get(&key) {
+            return v.clone();
+        }
+        if self.0.len() > 64 {
+            self.0.clear();
+        }
+        let width = |t: &mut Texts, x: &str| render_width(t, x, px, weight);
+        let mut out = Vec::new();
+        for para in s.split('\n') {
+            let mut line = String::new();
+            for word in para.split_whitespace() {
+                let cand = if line.is_empty() {
+                    word.to_string()
+                } else {
+                    format!("{line} {word}")
+                };
+                if width(texts, &cand) <= max_w || line.is_empty() {
+                    line = cand;
+                } else {
+                    out.push(std::mem::take(&mut line));
+                    line = word.to_string();
                 }
             }
-            ScreenMark::Clear => {}
+            out.push(line);
+        }
+        let v = std::rc::Rc::new(out);
+        self.0.insert(key, v.clone());
+        v
+    }
+}
+
+fn render_width(texts: &mut Texts, s: &str, px: i32, weight: i32) -> f64 {
+    texts.get(s, px, weight, 1e6).w as f64
+}
+
+/// Paint every drawing on the board, under the pill and the card.
+fn paint_drawings(p: &mut Paint, now: Instant, mons: &[dpi::Display], texts: &mut Texts, wraps: &mut Wraps) {
+    use freefall_client_core::draw;
+    let (t, items) = super::marks::current(now);
+    for item in &items {
+        let alpha = item.opacity(t);
+        if alpha <= 0.002 {
+            continue;
+        }
+        let k = item.progress(t);
+        let (rgb, ca) = draw::rgba(item.spec.color.as_deref()).unwrap_or((DRAW_ACCENT, 1.0));
+        let a = alpha * ca;
+        let shape = item.spec.shape();
+        let Some(place) = &item.place else {
+            // An answer card with no place: top right of the display with the pointer.
+            let mut c = POINT::default();
+            let _ = unsafe { GetCursorPos(&mut c) };
+            let d = mons
+                .iter()
+                .find(|m| draw::contains(rect_f(m.bounds), (c.x as f64, c.y as f64)))
+                .or_else(|| mons.iter().find(|m| m.primary))
+                .or(mons.first());
+            if let Some(d) = d {
+                let s = d.dpi as f64 / 96.0;
+                answer_card(p, item, None, rect_f(d.work), s, rgb, alpha, texts, wraps);
+            }
+            continue;
+        };
+        let s = dpi::dpi_scale_at(place.anchor.0 as i32, place.anchor.1 as i32) as f64;
+        let bounds = mons
+            .iter()
+            .find(|m| draw::contains(rect_f(m.bounds), place.anchor))
+            .map(|m| rect_f(m.work));
+        let w = draw::line_width(&item.spec) * s;
+        let label_at = |p: &mut Paint, texts: &mut Texts| {
+            if let Some(label) = item.spec.text.as_deref().filter(|l| !l.is_empty())
+                && k > 0.6
+            {
+                let la = a * ((k - 0.6) / 0.4).min(1.0);
+                let (lx, ly) = label_anchor(item, bounds, s, texts, label);
+                pill_label(p, label, lx, ly, s, rgb, la, texts);
+            }
+        };
+        match shape {
+            draw::Shape::Box | draw::Shape::Highlight => {
+                let [x, y, bw, bh] = place.rect;
+                let path = [(x, y), (x + bw, y), (x + bw, y + bh), (x, y + bh), (x, y)];
+                ink_with_halo(p, &draw::trim(&path, k), w, rgb, a, s);
+                if k >= 1.0 {
+                    let rad = (8.0 * s).min(bw.min(bh) / 3.0);
+                    p.round_rect(x, y, bw, bh, rad, rgb, 0.08 * a);
+                }
+                label_at(p, texts);
+            }
+            draw::Shape::Circle | draw::Shape::Ellipse => {
+                let [x, y, bw, bh] = place.rect;
+                let (cx, cy, rx, ry) = (x + bw / 2.0, y + bh / 2.0, bw / 2.0, bh / 2.0);
+                let n = ((rx.max(ry) * 0.5) as usize).clamp(24, 96);
+                let path: Vec<(f64, f64)> = (0..=n)
+                    .map(|i| {
+                        let an = -std::f64::consts::FRAC_PI_2 + std::f64::consts::TAU * i as f64 / n as f64;
+                        (cx + rx * an.cos(), cy + ry * an.sin())
+                    })
+                    .collect();
+                ink_with_halo(p, &draw::trim(&path, k), w, rgb, a, s);
+                label_at(p, texts);
+            }
+            draw::Shape::Line => {
+                ink_with_halo(p, &draw::trim(&place.points, k), w, rgb, a, s);
+            }
+            draw::Shape::Arrow => {
+                let (pa, pb) = (place.points[0], place.points[place.points.len() - 1]);
+                let path = draw::arrow_path(pa, pb, item.spec.straight);
+                ink_with_halo(p, &draw::trim(&path, k), w, rgb, a, s);
+                if k > 0.8 {
+                    let ha = a * ((k - 0.8) / 0.2).min(1.0);
+                    let from = draw::arrow_control(pa, pb, item.spec.straight).unwrap_or(pa);
+                    let angle = (pb.1 - from.1).atan2(pb.0 - from.0);
+                    let size = (11.0 + draw::line_width(&item.spec) * 1.6) * s;
+                    let (b1, b2) = draw::head_corners(pb, angle, size);
+                    let tri = [pb, b1, b2];
+                    p.ink(&[b1, pb, b2, b1], 2.5 * s, 0x000000, 0.28 * ha);
+                    p.polygon(&tri, rgb, ha);
+                }
+                label_at(p, texts);
+            }
+            draw::Shape::Stroke | draw::Shape::Pen => {
+                let path = draw::smooth(&place.points, 6);
+                ink_with_halo(p, &draw::trim(&path, k), w, rgb, a, s);
+            }
+            draw::Shape::Marker => {
+                let path = draw::smooth(&place.points, 6);
+                p.ink(&draw::trim(&path, k), w, rgb, 0.38 * a);
+            }
+            draw::Shape::Step => {
+                let (x, y) = place.anchor;
+                let r = 13.0 * s * (0.6 + 0.4 * k);
+                p.disc(x, y + 2.0 * s, r + 2.0 * s, 0x000000, 0.25 * a);
+                p.disc(x, y, r, rgb, a);
+                p.ring(x, y, r, 2.0 * s, 0xFFFFFF, a);
+                let n = item.spec.step.unwrap_or(1).to_string();
+                let tx = texts.get(&n, (13.0 * s) as i32, 700, 1e6);
+                p.text(x - tx.w as f64 / 2.0, y - tx.h as f64 / 2.0, &tx, 0xFFFFFF, a, f64::MAX);
+                label_at(p, texts);
+            }
+            draw::Shape::Label => {
+                let label = item.spec.text.as_deref().unwrap_or("");
+                pill_label(p, label, place.anchor.0, place.anchor.1, s, rgb, a, texts);
+            }
+            draw::Shape::Text => {
+                let label = item.spec.text.as_deref().unwrap_or("");
+                let (x, y) = place.anchor;
+                let m = 14.0 * s;
+                f_mark(p, x + m / 2.0, y, m, rgb, 0xFFFFFF, a, texts);
+                let tx = texts.get(label, (15.0 * s) as i32, 600, 600.0 * s);
+                let (lx, ly) = (x + 18.0 * s, y - tx.h as f64 / 2.0);
+                for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (0.0, 1.5)] {
+                    p.text(lx + dx * s, ly + dy * s, &tx, 0x000000, 0.45 * a, f64::MAX);
+                }
+                p.text(lx, ly, &tx, rgb, a, f64::MAX);
+            }
+            draw::Shape::Card => {
+                card(p, item, place, bounds, s, rgb, alpha, texts, wraps);
+            }
+            draw::Shape::Answer => {
+                let b = bounds.unwrap_or([place.anchor.0 - 400.0, place.anchor.1 - 400.0, 1600.0, 1600.0]);
+                answer_card(p, item, Some(place), b, s, rgb, alpha, texts, wraps);
+            }
+            draw::Shape::Erase | draw::Shape::Clear => {}
+        }
+    }
+}
+
+fn rect_f(r: dpi::Rect) -> [f64; 4] {
+    [r.x as f64, r.y as f64, r.w as f64, r.h as f64]
+}
+
+/// Ink with a soft glow and a dark halo, so it reads on light and dark windows.
+fn ink_with_halo(p: &mut Paint, pts: &[(f64, f64)], w: f64, rgb: u32, a: f64, s: f64) {
+    if pts.len() < 2 {
+        return;
+    }
+    p.ink(pts, w + 6.0 * s, rgb, 0.18 * a);
+    p.ink(pts, w + 2.5 * s, 0x000000, 0.28 * a);
+    p.ink(pts, w, rgb, a);
+}
+
+/// The Freefall mark (an "F" disc) that starts every label and text, so no
+/// drawn word passes for the system's or another app's.
+#[allow(clippy::too_many_arguments)]
+fn f_mark(p: &mut Paint, cx: f64, cy: f64, d: f64, disc: u32, ink: u32, a: f64, texts: &mut Texts) {
+    p.disc(cx, cy, d / 2.0, disc, a);
+    let f = texts.get("F", (d * 0.68) as i32, 800, 1e6);
+    p.text(cx - f.w as f64 / 2.0, cy - f.h as f64 / 2.0, &f, ink, a, f64::MAX);
+}
+
+/// A label pill, its top centred under (x, y).
+#[allow(clippy::too_many_arguments)]
+fn pill_label(p: &mut Paint, text: &str, x: f64, y: f64, s: f64, rgb: u32, a: f64, texts: &mut Texts) {
+    let tx = texts.get(text, (12.5 * s) as i32, 600, 280.0 * s);
+    let (w, h) = (tx.w as f64 + 20.0 * s + 18.0 * s, (22.0 * s).max(tx.h as f64 + 8.0 * s));
+    let (l, t) = (x - w / 2.0, y);
+    p.soft_rect(l, t + 2.0 * s, w, h, h / 2.0, 4.0 * s, 0x000000, 0.25 * a);
+    p.round_rect(l, t, w, h, h / 2.0, rgb, a);
+    p.ring_rect(l, t, w, h, h / 2.0, 0xFFFFFF, 0.85 * a);
+    let m = 14.0 * s;
+    f_mark(p, l + 10.0 * s + m / 2.0, t + h / 2.0, m, 0xFFFFFF, rgb, a, texts);
+    p.text(
+        l + 10.0 * s + 18.0 * s,
+        t + (h - tx.h as f64) / 2.0,
+        &tx,
+        0xFFFFFF,
+        a,
+        f64::MAX,
+    );
+}
+
+/// Where a shape's label goes (the pill's top centre): beside the shape when
+/// there is room on the display, else under it, else over it.
+fn label_anchor(
+    item: &freefall_client_core::draw::Item,
+    bounds: Option<[f64; 4]>,
+    s: f64,
+    texts: &mut Texts,
+    label: &str,
+) -> (f64, f64) {
+    use freefall_client_core::draw::Shape;
+    let Some(pl) = &item.place else { return (0.0, 0.0) };
+    let tw = render_width(texts, label, (12.5 * s) as i32, 600).min(280.0 * s) + 38.0 * s;
+    let th = 22.0 * s;
+    match item.spec.shape() {
+        Shape::Arrow | Shape::Line => {
+            let (a, b) = (pl.points[0], pl.points[pl.points.len() - 1]);
+            (a.0, if a.1 <= b.1 { a.1 - th - 8.0 * s } else { a.1 + 8.0 * s })
+        }
+        Shape::Step => {
+            let left = pl.anchor.0 - 13.0 * s - 6.0 * s - tw / 2.0;
+            if bounds.is_none_or(|b| left - tw / 2.0 >= b[0] + 8.0) {
+                (left, pl.anchor.1 - th / 2.0)
+            } else {
+                (pl.anchor.0 + 13.0 * s + 6.0 * s + tw / 2.0, pl.anchor.1 - th / 2.0)
+            }
+        }
+        _ => {
+            let [x, y, w, h] = pl.rect;
+            let side = x + w + 10.0 * s + tw / 2.0;
+            if bounds.is_none_or(|b| side + tw / 2.0 <= b[0] + b[2] - 8.0) {
+                return (side, y + h / 2.0 - th / 2.0);
+            }
+            if bounds.is_some_and(|b| y + h + 8.0 * s + th + 8.0 > b[1] + b[3]) {
+                return (x + w / 2.0, y - th - 8.0 * s);
+            }
+            (x + w / 2.0, y + h + 8.0 * s)
+        }
+    }
+}
+
+/// Keep a `w`x`h` box near `anchor` inside `area`: right of it, else left,
+/// else below; then clamped. No anchor: the area's top-right corner.
+fn place_box(w: f64, h: f64, anchor: Option<[f64; 4]>, area: [f64; 4], gap: f64) -> (f64, f64) {
+    let fits = |x: f64, y: f64| x >= area[0] && x + w <= area[0] + area[2] && y >= area[1];
+    let (mut x, mut y) = match anchor {
+        Some(a) => [
+            (a[0] + a[2] + gap, a[1]),
+            (a[0] - gap - w, a[1]),
+            (a[0], a[1] + a[3] + gap),
+        ]
+        .into_iter()
+        .find(|&(x, y)| fits(x, y))
+        .unwrap_or((a[0] + a[2] + gap, a[1])),
+        None => (area[0] + area[2] - w, area[1]),
+    };
+    x = x.clamp(area[0], (area[0] + area[2] - w).max(area[0]));
+    y = y.clamp(area[1], (area[1] + area[3] - h).max(area[1]));
+    (x, y)
+}
+
+/// The glass card's frame: shadow, light body, the accent edge and the
+/// "Freefall" header (so a card never passes for a system dialog).
+#[allow(clippy::too_many_arguments)]
+fn card_frame(p: &mut Paint, l: f64, t: f64, w: f64, h: f64, s: f64, rgb: u32, a: f64, texts: &mut Texts) -> f64 {
+    let rad = 12.0 * s;
+    p.soft_rect(l, t + 4.0 * s, w, h, rad, 12.0 * s, 0x000000, 0.22 * a);
+    p.round_rect(l, t, w, h, rad, 0xFAFAFA, 0.97 * a);
+    p.ring_rect(l, t, w, h, rad, 0x000000, 0.10 * a);
+    p.rrect4(l, t, 4.0 * s, h, [rad, 0.0, 0.0, rad], rgb, a);
+    let m = 14.0 * s;
+    f_mark(
+        p,
+        l + 14.0 * s + m / 2.0,
+        t + 14.0 * s + m / 2.0,
+        m,
+        rgb,
+        0xFFFFFF,
+        a,
+        texts,
+    );
+    let hd = texts.get("Freefall", (11.0 * s) as i32, 600, 1e6);
+    p.text(
+        l + 14.0 * s + 20.0 * s,
+        t + 14.0 * s + (m - hd.h as f64) / 2.0,
+        &hd,
+        CARD_DIM,
+        a,
+        f64::MAX,
+    );
+    t + 14.0 * s + m + 8.0 * s
+}
+
+/// A note card (`card`): wrapped text beside its anchor.
+#[allow(clippy::too_many_arguments)]
+fn card(
+    p: &mut Paint,
+    item: &freefall_client_core::draw::Item,
+    place: &freefall_client_core::draw::Placement,
+    bounds: Option<[f64; 4]>,
+    s: f64,
+    rgb: u32,
+    a: f64,
+    texts: &mut Texts,
+    wraps: &mut Wraps,
+) {
+    let text = item.spec.text.as_deref().unwrap_or("");
+    let px = (12.5 * s) as i32;
+    let inner = 260.0 * s - 36.0 * s;
+    let lines = wraps.get(texts, text, px, 400, inner);
+    let lh = (px as f64 * 1.35).ceil();
+    let widest = lines
+        .iter()
+        .map(|l| render_width(texts, l, px, 400))
+        .fold(0.0, f64::max);
+    let w = (widest + 36.0 * s).clamp(120.0 * s, 280.0 * s);
+    let h = 14.0 * s + 14.0 * s + 8.0 * s + lh * lines.len() as f64 + 14.0 * s;
+    let area = bounds.unwrap_or([place.anchor.0 - 2000.0, place.anchor.1 - 2000.0, 4000.0, 4000.0]);
+    let area = [
+        area[0] + 8.0 * s,
+        area[1] + 8.0 * s,
+        area[2] - 16.0 * s,
+        area[3] - 16.0 * s,
+    ];
+    let anchor = [place.anchor.0 - 1.0, place.anchor.1 - 1.0, 2.0, 2.0];
+    let (l, t) = place_box(w, h, Some(anchor), area, 14.0 * s);
+    let mut y = card_frame(p, l, t, w, h, s, rgb, a, texts);
+    for line in lines.iter() {
+        let tx = texts.get(line, px, 400, w - 32.0 * s);
+        p.text(l + 18.0 * s, y, &tx, CARD_INK, a, l + w - 12.0 * s);
+        y += lh;
+    }
+}
+
+/// The written answer (`answer`): headings, paragraphs, bullets, numbered
+/// steps, code and rules, in a card near its target or in the corner.
+#[allow(clippy::too_many_arguments)]
+fn answer_card(
+    p: &mut Paint,
+    item: &freefall_client_core::draw::Item,
+    place: Option<&freefall_client_core::draw::Placement>,
+    bounds: [f64; 4],
+    s: f64,
+    rgb: u32,
+    a: f64,
+    texts: &mut Texts,
+    wraps: &mut Wraps,
+) {
+    use freefall_client_core::draw::{AnswerBlock, answer_blocks};
+    let text = item.spec.text.as_deref().unwrap_or("");
+    let w = 380.0 * s;
+    let inner = w - 36.0 * s;
+    let max_h = 420.0 * s;
+    let px = (13.0 * s) as i32;
+    let lh = (px as f64 * 1.4).ceil();
+    // Lay out once: (indent, text, size, weight, colour, gap after).
+    let mut rows: Vec<(f64, String, i32, i32, u32, f64)> = Vec::new();
+    for b in answer_blocks(text) {
+        match b {
+            AnswerBlock::Heading(h) => {
+                let hp = (14.5 * s) as i32;
+                for l in wraps.get(texts, &h, hp, 700, inner).iter() {
+                    rows.push((0.0, l.clone(), hp, 700, CARD_INK, 0.0));
+                }
+            }
+            AnswerBlock::Paragraph(t) => {
+                for l in wraps.get(texts, &t, px, 400, inner).iter() {
+                    rows.push((0.0, l.clone(), px, 400, CARD_INK, 0.0));
+                }
+            }
+            AnswerBlock::Bullet(ref t) | AnswerBlock::Numbered(_, ref t) => {
+                let mark = match &b {
+                    AnswerBlock::Numbered(n, _) => format!("{n}."),
+                    _ => "•".into(),
+                };
+                let ind = 18.0 * s;
+                for (i, l) in wraps.get(texts, t, px, 400, inner - ind).iter().enumerate() {
+                    if i == 0 {
+                        rows.push((0.0, mark.clone(), px, 600, rgb, -1.0));
+                    }
+                    rows.push((ind, l.clone(), px, 400, CARD_INK, 0.0));
+                }
+            }
+            AnswerBlock::Code(c) => {
+                for l in c.split('\n') {
+                    rows.push((8.0 * s, l.to_string(), (12.0 * s) as i32, 400, 0x3A3A3C, 0.0));
+                }
+            }
+            AnswerBlock::Rule => rows.push((0.0, String::new(), px, 400, CARD_DIM, 0.0)),
+        }
+        if let Some(last) = rows.last_mut() {
+            last.5 = 6.0 * s;
+        }
+    }
+    let body: f64 = rows.iter().filter(|r| r.5 >= 0.0).map(|r| lh + r.5).sum();
+    let h = (14.0 * s + 14.0 * s + 8.0 * s + body + 12.0 * s).min(max_h);
+    let area = [
+        bounds[0] + 16.0 * s,
+        bounds[1] + 40.0 * s,
+        bounds[2] - 32.0 * s,
+        bounds[3] - 56.0 * s,
+    ];
+    let anchor = place.map(|pl| {
+        if item.spec.element.is_some() {
+            pl.rect
+        } else {
+            [pl.anchor.0, pl.anchor.1, 0.0, 0.0]
+        }
+    });
+    let (l, t) = place_box(w, h, anchor, area, 14.0 * s);
+    let top = card_frame(p, l, t, w, h, s, rgb, a, texts);
+    let bottom = t + h - 10.0 * s;
+    let mut y = top;
+    for (ind, line, size, weight, col, gap) in rows {
+        if y + lh > bottom {
+            let more = texts.get("…", px, 600, 1e6);
+            p.text(l + 18.0 * s, bottom - more.h as f64, &more, CARD_DIM, a, f64::MAX);
+            break;
+        }
+        if line.is_empty() && gap >= 0.0 && col == CARD_DIM {
+            p.ink(
+                &[(l + 18.0 * s, y + lh / 2.0), (l + w - 18.0 * s, y + lh / 2.0)],
+                1.0 * s,
+                CARD_DIM,
+                0.35 * a,
+            );
+        } else if !line.is_empty() {
+            let tx = texts.get(&line, size, weight, w - 36.0 * s - ind);
+            p.text(l + 18.0 * s + ind, y, &tx, col, a, l + w - 12.0 * s);
+        }
+        if gap >= 0.0 {
+            y += lh + gap;
         }
     }
 }

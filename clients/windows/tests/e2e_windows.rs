@@ -425,7 +425,7 @@ fn drive_holds_are_tracked_released_and_kept_on_the_target() {
     assert!(b.input.held().is_empty(), "nothing went down");
 }
 
-/// Guide mode's marks reach the screen: a circle drawn through the session's
+/// Guide mode's drawings reach the screen: a circle drawn through the session's
 /// drawing layer shows on the overlay (let into captures for this test only),
 /// and `clear` takes it away. Draws on the runner's desktop for under a second.
 #[test]
@@ -434,7 +434,7 @@ fn guide_marks_show_on_the_overlay_and_clear() {
         return;
     }
     use freefall_client_core::backend::MarkLayer;
-    use freefall_client_core::plan::ScreenMark;
+    use freefall_client_core::draw::{DrawSpec, Drawing, Placement, Shape};
     use windows::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
     use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
 
@@ -455,11 +455,18 @@ fn guide_marks_show_on_the_overlay_and_clear() {
     };
     let blue = |(r, g, b): (u32, u32, u32)| b > 200 && r < 90 && g > 90 && g < 180;
     let mut layer = win::overlay::WinMarks;
+    let mut spec = DrawSpec::new(Shape::Circle);
+    spec.color = Some("blue".into());
+    let (fx, fy, fr) = (cx as f64, cy as f64, r as f64);
+    let place = Placement {
+        rect: [fx - fr, fy - fr, 2.0 * fr, 2.0 * fr],
+        points: vec![],
+        anchor: (fx, fy + fr),
+    };
     layer
-        .show(ScreenMark::Circle {
-            cx: cx as f64,
-            cy: cy as f64,
-            r: r as f64,
+        .show(Drawing::Show {
+            spec,
+            place: Some(place),
         })
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -469,10 +476,74 @@ fn guide_marks_show_on_the_overlay_and_clear() {
         seen = pixel();
     }
     assert!(blue(seen), "the circle's ring is on screen: {seen:?}");
-    layer.show(ScreenMark::Clear).unwrap();
+    layer.show(Drawing::Clear).unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);
     while blue(pixel()) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(!blue(pixel()), "clear takes it away");
+}
+
+/// Every shape of the draw grammar on the primary screen for a few seconds,
+/// for a person (or a screenshot) to look at. Runs only with
+/// FREEFALL_DRAW_GALLERY=1 (besides FREEFALL_WINDOWS_E2E=1).
+#[test]
+fn draw_gallery_for_a_visual_check() {
+    if !enabled() || std::env::var("FREEFALL_DRAW_GALLERY").as_deref() != Ok("1") {
+        return;
+    }
+    use freefall_client_core::backend::MarkLayer;
+    use freefall_client_core::draw::{self, Drawing};
+    use freefall_client_core::lines::{self, Line};
+    use freefall_client_core::plan::Mapping;
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+
+    win::init().unwrap();
+    win::overlay::INCLUDE_OVERLAY_IN_CAPTURE.store(true, std::sync::atomic::Ordering::SeqCst);
+    let _screen = win::overlay::WinScreen::start();
+    // SAFETY: plain metrics of the primary monitor.
+    let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    let m = Mapping {
+        region: [0.0, 0.0, w as f64, h as f64],
+        frame: [w as u32, h as u32],
+    };
+    let px = |f: f64| (w as f64 * f) as i64;
+    let py = |f: f64| (h as f64 * f) as i64;
+    let lines = [
+        format!("box {} {} {} {} \"Save\" color=green", px(0.06), py(0.12), px(0.12), py(0.06)),
+        format!("circle {} {} {} \"Here\"", px(0.35), py(0.16), py(0.05)),
+        format!("ellipse {} {} {} {} purple", px(0.5), py(0.1), px(0.12), py(0.08)),
+        format!("arrow {} {} {} {} \"Click\"", px(0.08), py(0.45), px(0.22), py(0.32)),
+        format!("arrow {} {} {} {} straight color=blue", px(0.3), py(0.45), px(0.42), py(0.33)),
+        format!("line {} {} {} {} color=gray width=2", px(0.5), py(0.3), px(0.62), py(0.42)),
+        format!("stroke {} {} {} {} {} {} {} {}", px(0.06), py(0.6), px(0.1), py(0.55), px(0.14), py(0.65), px(0.2), py(0.58)),
+        format!("pen {} {} 60 -20 60 30 60 -25 speed=fast", px(0.28), py(0.6)),
+        format!("marker {} {} 220 0 color=yellow", px(0.28), py(0.7)),
+        format!("step 1 {} {} \"First\"", px(0.7), py(0.14)),
+        format!("step 2 {} {} color=blue", px(0.7), py(0.24)),
+        format!("label {} {} \"A short tag\"", px(0.5), py(0.52)),
+        format!("text {} {} \"Plain text with a halo\" color=red", px(0.5), py(0.62)),
+        format!(
+            "card {} {} \"Open Settings, then Privacy.\\nThe switch is at the bottom.\" icon=star.fill",
+            px(0.66),
+            py(0.45)
+        ),
+        format!("answer {} {} \"Placed answer: **near** its point.\"", px(0.4), py(0.75)),
+        "answer \"## How to export\\n1. Open **File**\\n2. Choose Export\\n- PDF keeps the layout\\n```\\nCtrl+Shift+E\\n```\\n---\\nDone.\"".to_string(),
+    ];
+    let mut layer = win::overlay::WinMarks;
+    for l in &lines {
+        let Line::Draw(spec) = lines::parse(l).unwrap_or_else(|e| panic!("{l}: {e}")) else {
+            panic!("{l} is not a draw line")
+        };
+        let place = draw::place(&spec, Some(&m), None, None, layer.scale_at((0.0, 0.0))).unwrap();
+        layer.show(Drawing::Show { spec, place }).unwrap();
+        std::thread::sleep(Duration::from_millis(120));
+    }
+    let secs: u64 = std::env::var("FREEFALL_DRAW_GALLERY_SECS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(8);
+    std::thread::sleep(Duration::from_secs(secs));
+    layer.show(Drawing::Clear).unwrap();
 }

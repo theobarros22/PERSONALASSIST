@@ -216,10 +216,20 @@ static SHOWN: AtomicBool = AtomicBool::new(false);
 
 /// Give the overlay time to draw the run's last state (Done, Stopped, an
 /// error) before the process exits, when it showed anything at all, and let
-/// the marks the brain drew last (Guide mode) stay until they fade.
+/// the drawings the brain made last (Guide mode) stay until they fade (kept
+/// ones a little longer). Esc twice ends the wait.
 pub fn linger() {
     if SHOWN.load(SeqCst) {
-        let marks = marks::showing_for(std::time::Instant::now());
-        std::thread::sleep(std::time::Duration::from_millis(1600).max(marks));
+        let start = std::time::Instant::now();
+        let stop = stop_gen();
+        let min = std::time::Duration::from_millis(1600);
+        loop {
+            let now = std::time::Instant::now();
+            let left = marks::showing_for(now).max(min.saturating_sub(now - start));
+            if left.is_zero() || (stop_gen() != stop && now - start >= min) {
+                break;
+            }
+            std::thread::sleep(left.min(std::time::Duration::from_millis(100)));
+        }
     }
 }

@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use crate::lines::{Button, Line, Mark};
+use crate::lines::{Button, Line};
 
 /// How the pixels of one frame map to global points.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -233,130 +233,8 @@ pub fn plan(line: &Line, map: &Mapping) -> Result<Vec<PlannedEvent>, String> {
         | Line::FocusElement { .. }
         | Line::Open { .. }
         | Line::NoInput { .. }
-        | Line::Mark(_) => vec![],
+        | Line::Draw(_) => vec![],
     })
-}
-
-/// A v1 mark in global points (the overlay's coordinates), ready to draw.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum ScreenMark {
-    Circle { cx: f64, cy: f64, r: f64 },
-    Arrow { x1: f64, y1: f64, x2: f64, y2: f64 },
-    Rect { x: f64, y: f64, w: f64, h: f64 },
-    Clear,
-}
-
-/// Where a mark goes on the screen. Its anchor points must be inside the
-/// frame, like every other line; a highlight's far edge is kept to the frame.
-pub fn place_mark(m: &Mark, map: &Mapping) -> Result<ScreenMark, String> {
-    let [fw, fh] = map.frame;
-    let sx = map.region[2] / fw as f64;
-    let sy = map.region[3] / fh as f64;
-    Ok(match *m {
-        Mark::Circle { x, y, r } => {
-            let (cx, cy) = map.to_global(x, y)?;
-            ScreenMark::Circle {
-                cx,
-                cy,
-                r: r as f64 * sx.max(sy),
-            }
-        }
-        Mark::Arrow { x1, y1, x2, y2 } => {
-            let (a, b) = (map.to_global(x1, y1)?, map.to_global(x2, y2)?);
-            ScreenMark::Arrow {
-                x1: a.0,
-                y1: a.1,
-                x2: b.0,
-                y2: b.1,
-            }
-        }
-        Mark::Highlight { x, y, w, h } => {
-            map.to_global(x, y)?;
-            let w = w.min(fw as i64 - x) as f64;
-            let h = h.min(fh as i64 - y) as f64;
-            ScreenMark::Rect {
-                x: map.region[0] + x as f64 * sx,
-                y: map.region[1] + y as f64 * sy,
-                w: w * sx,
-                h: h * sy,
-            }
-        }
-        Mark::Clear => ScreenMark::Clear,
-    })
-}
-
-#[cfg(test)]
-mod mark_tests {
-    use super::*;
-
-    #[test]
-    fn marks_map_like_pointer_lines() {
-        // A 1000x500 frame of a 2000x1000 region at (100, 50).
-        let map = Mapping {
-            region: [100.0, 50.0, 2000.0, 1000.0],
-            frame: [1000, 500],
-        };
-        assert_eq!(
-            place_mark(&Mark::Circle { x: 10, y: 20, r: 5 }, &map).unwrap(),
-            ScreenMark::Circle {
-                cx: 121.0,
-                cy: 91.0,
-                r: 10.0
-            }
-        );
-        assert_eq!(
-            place_mark(
-                &Mark::Highlight {
-                    x: 900,
-                    y: 400,
-                    w: 500,
-                    h: 50
-                },
-                &map
-            )
-            .unwrap(),
-            ScreenMark::Rect {
-                x: 1900.0,
-                y: 850.0,
-                w: 200.0,
-                h: 100.0
-            },
-            "the far edge stays in the frame"
-        );
-        let arrow = place_mark(
-            &Mark::Arrow {
-                x1: 0,
-                y1: 0,
-                x2: 999,
-                y2: 499,
-            },
-            &map,
-        )
-        .unwrap();
-        assert_eq!(
-            arrow,
-            ScreenMark::Arrow {
-                x1: 101.0,
-                y1: 51.0,
-                x2: 2099.0,
-                y2: 1049.0
-            }
-        );
-        assert!(place_mark(&Mark::Circle { x: 1000, y: 0, r: 5 }, &map).is_err());
-        assert!(
-            place_mark(
-                &Mark::Arrow {
-                    x1: 0,
-                    y1: 0,
-                    x2: 0,
-                    y2: 500
-                },
-                &map
-            )
-            .is_err()
-        );
-        assert_eq!(place_mark(&Mark::Clear, &map).unwrap(), ScreenMark::Clear);
-    }
 }
 
 #[cfg(test)]

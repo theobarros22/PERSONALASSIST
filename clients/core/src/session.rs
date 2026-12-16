@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use crate::audio;
 use crate::backend::{AxAction, Backends};
 use crate::consent::{self, Consent};
+use crate::draw;
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
 use crate::plan::{self, Mapping};
@@ -162,6 +163,9 @@ impl<T: Transport> Client<T> {
         let mut capabilities = vec![CAPABILITIES[0].to_string()];
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
+        }
+        if self.marks.is_some() {
+            capabilities.push(CAPABILITIES[2].to_string()); // the full draw grammar needs an overlay
         }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
@@ -462,8 +466,8 @@ impl<T: Transport> Client<T> {
             return Err("bad_command: stopped by the user".into());
         }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
-        if let (Line::Mark(mark), Some(_)) = (&line, self.marks.as_ref()) {
-            return self.draw(c, mark);
+        if let (Line::Draw(spec), Some(_)) = (&line, self.marks.as_ref()) {
+            return self.draw(c, spec);
         }
         if !line.posts_input() {
             return Ok(json!({ "via": "noop" }));
@@ -515,24 +519,106 @@ impl<T: Transport> Client<T> {
         }
     }
 
-    /// Draw a v1 mark: frame pixels to the screen, then the overlay. Drawing
-    /// is not input, so it happens in every mode, dry-run and Guide included.
-    fn draw(&mut self, c: &WireCommand, mark: &lines::Mark) -> Result<Value, String> {
-        let placed = if *mark == lines::Mark::Clear {
-            plan::ScreenMark::Clear
-        } else {
-            let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
-            let mapping = self
-                .frames
-                .iter()
-                .find(|(s, _)| *s == seq)
-                .map(|(_, m)| *m)
-                .ok_or("no_frame_mapping")?;
-            plan::place_mark(mark, &mapping)?
+    /// The mapping of the frame a line was written for.
+    fn mapping_for(&self, c: &WireCommand) -> Option<Mapping> {
+        let seq = c.frame_seq.or(c.seq)?;
+        self.frames.iter().find(|(s, _)| *s == seq).map(|(_, m)| *m)
+    }
+
+    /// A draw line: place it on the screen, check it (password fields), then
+    /// hand it to the overlay. Drawing is not input, so it happens in every
+    /// mode, dry-run and Guide included. A refusal (draw_secure_field,
+    /// draw_limit) is an ordinary error: the brain tells the model, the run
+    /// goes on.
+    fn draw(&mut self, c: &WireCommand, spec: &draw::DrawSpec) -> Result<Value, String> {
+        use draw::{Drawing, Shape};
+        let mapping = self.mapping_for(c);
+        let d = match spec.shape() {
+            Shape::Clear => Drawing::Clear,
+            Shape::Erase => match &spec.id {
+                Some(id) => Drawing::EraseId(id.clone()),
+                None => match draw::place(spec, mapping.as_ref(), None, None, 1.0)? {
+                    Some(p) => Drawing::EraseRect(p.rect),
+                    None => return Err("no_frame_mapping".into()),
+                },
+            },
+            shape => {
+                let element = match spec.element {
+                    Some(n) => Some(self.element_rect(c, n)?),
+                    None => None,
+                };
+                // Where it goes, roughly: for the display it is on and the DPI there.
+                let guess = match (element, mapping.as_ref()) {
+                    (Some(r), _) => Some((r[0] + r[2] / 2.0, r[1] + r[3] / 2.0)),
+                    (None, Some(m)) if spec.nums.len() >= 2 => m.to_global(spec.nums[0], spec.nums[1]).ok(),
+                    _ => None,
+                };
+                let bounds = guess.and_then(|p| self.display_at(p));
+                let unit = match (guess, self.marks.as_ref()) {
+                    (Some(p), Some(layer)) => layer.scale_at(p),
+                    _ => 1.0,
+                };
+                let place = draw::place(spec, mapping.as_ref(), element, bounds, unit)?;
+                if let Some(p) = &place
+                    && self.covers_secure_field(p, shape)
+                {
+                    return Err("draw_secure_field: never drawn over a password field".into());
+                }
+                Drawing::Show {
+                    spec: spec.clone(),
+                    place,
+                }
+            }
         };
         let layer = self.marks.as_mut().ok_or("no overlay")?;
-        layer.show(placed)?;
+        layer.show(d)?;
         Ok(json!({ "via": "overlay" }))
+    }
+
+    /// `[x, y, w, h]` of the display holding `p` (global coordinates).
+    fn display_at(&self, p: draw::Pt) -> Option<draw::Rect> {
+        self.b
+            .capture
+            .displays()
+            .iter()
+            .map(|d| [d.origin[0], d.origin[1], d.width_pt, d.height_pt])
+            .find(|r| draw::contains(*r, p))
+    }
+
+    /// True when the drawing would cover part of a password field of the
+    /// bound target (frames only, never values; nothing is sent). Without a
+    /// target there is no tree to read, and a failed read covers nothing.
+    fn covers_secure_field(&mut self, p: &draw::Placement, shape: draw::Shape) -> bool {
+        let (Some(target), Some((_, m))) = (self.binding(), self.frames.back().copied()) else {
+            return false;
+        };
+        let Ok(tree) = self.b.ax.tree(target, m.region, m.frame) else {
+            return false;
+        };
+        let mut fields = Vec::new();
+        let mut stack: Vec<&privacy::AxNode> = tree.iter().collect();
+        while let Some(n) = stack.pop() {
+            if n.secure {
+                fields.push(frame_rect(&m, n.rect));
+                continue; // nothing under a password field is read
+            }
+            stack.extend(n.children.iter());
+        }
+        let r = match shape {
+            draw::Shape::Step | draw::Shape::Label | draw::Shape::Text | draw::Shape::Card | draw::Shape::Answer => {
+                draw::union([p.anchor.0 - 14.0, p.anchor.1 - 14.0, 28.0, 28.0], p.rect)
+            }
+            _ => draw::inset(p.rect, -4.0, -4.0),
+        };
+        fields.iter().any(|f| draw::intersects(*f, r))
+    }
+
+    /// The rect (global) of element `n` of the line's table, read again now:
+    /// it must still be there with the same role, name and frame.
+    fn element_rect(&mut self, c: &WireCommand, n: u32) -> Result<draw::Rect, String> {
+        let el = self.current_element(c, n)?;
+        let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
+        Ok(frame_rect(&m, [el.x, el.y, el.w, el.h]))
     }
 
     /// Let go of every key and button the agent holds (drive mode), as a stop
@@ -659,13 +745,11 @@ impl<T: Transport> Client<T> {
         Err("bad_command: this client cannot open apps or folders yet".into())
     }
 
-    fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
+    /// Element `n` of the command's table as it is now (read again): it must
+    /// still be there with the same role, name and frame.
+    fn current_element(&mut self, c: &WireCommand, n: u32) -> Result<AxElement, String> {
         let target = self.binding().ok_or("no_target_app")?;
         let r = c.element.as_ref().ok_or("bad_command: element line without a table")?;
-        let n = match line {
-            Line::PressElement { n } | Line::TypeElement { n, .. } | Line::FocusElement { n } => *n,
-            _ => unreachable!(),
-        };
         if n != r.n {
             return Err("bad_command: element id differs from the table reference".into());
         }
@@ -693,7 +777,16 @@ impl<T: Transport> Client<T> {
                 && (e.w - el.w).abs() <= 1
                 && (e.h - el.h).abs() <= 1
         };
-        let current = now.into_iter().find(same).ok_or("stale_target")?;
+        now.into_iter().find(same).ok_or_else(|| "stale_target".to_string())
+    }
+
+    fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
+        let n = match line {
+            Line::PressElement { n } | Line::TypeElement { n, .. } | Line::FocusElement { n } => *n,
+            _ => unreachable!(),
+        };
+        let current = self.current_element(c, n)?;
+        let target = self.binding().ok_or("no_target_app")?;
         let action = match line {
             Line::PressElement { .. } => AxAction::Press,
             Line::FocusElement { .. } => AxAction::Focus,
@@ -793,4 +886,15 @@ impl<T: Transport> Drop for Client<T> {
     fn drop(&mut self) {
         let _ = self.release_input();
     }
+}
+
+/// A rect in pixels of the frame `m` shows, in global coordinates.
+fn frame_rect(m: &Mapping, r: [i64; 4]) -> draw::Rect {
+    let (sx, sy) = (m.region[2] / m.frame[0] as f64, m.region[3] / m.frame[1] as f64);
+    [
+        m.region[0] + r[0] as f64 * sx,
+        m.region[1] + r[1] as f64 * sy,
+        r[2] as f64 * sx,
+        r[3] as f64 * sy,
+    ]
 }

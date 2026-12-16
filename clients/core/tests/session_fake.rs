@@ -1006,22 +1006,30 @@ fn drive_needs_the_users_yes_before_the_session_starts() {
     assert!(asked.borrow().is_empty());
 }
 
-struct Recorded(std::rc::Rc<std::cell::RefCell<Vec<freefall_client_core::plan::ScreenMark>>>);
+type Drawings = std::rc::Rc<std::cell::RefCell<Vec<freefall_client_core::draw::Drawing>>>;
+struct Recorded(Drawings);
 
 impl freefall_client_core::backend::MarkLayer for Recorded {
-    fn show(&mut self, mark: freefall_client_core::plan::ScreenMark) -> Result<(), String> {
-        self.0.borrow_mut().push(mark);
+    fn show(&mut self, d: freefall_client_core::draw::Drawing) -> Result<(), String> {
+        self.0.borrow_mut().push(d);
         Ok(())
+    }
+}
+
+fn shown(d: &freefall_client_core::draw::Drawing) -> (freefall_client_core::draw::Shape, Option<[f64; 4]>) {
+    match d {
+        freefall_client_core::draw::Drawing::Show { spec, place } => (spec.shape(), place.as_ref().map(|p| p.rect)),
+        other => panic!("not a Show: {other:?}"),
     }
 }
 
 #[test]
 fn guide_mode_draws_the_v1_marks_on_the_overlay_and_posts_nothing() {
-    use freefall_client_core::plan::ScreenMark;
+    use freefall_client_core::draw::{Drawing, Shape};
     let (mut c, mut brain, h) = session(Mode::Guide, false);
     assert!(c.capture_once().unwrap());
     while !brain.idle() {}
-    let marks = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let marks: Drawings = Default::default();
     c.set_marks(Box::new(Recorded(marks.clone())));
     let r = command(
         &mut brain,
@@ -1041,11 +1049,128 @@ fn guide_mode_draws_the_v1_marks_on_the_overlay_and_posts_nothing() {
     assert_eq!(r[4]["ok"], json!(false), "a mark outside the frame is refused");
     let drawn = marks.borrow();
     assert_eq!(drawn.len(), 4);
-    assert!(matches!(drawn[0], ScreenMark::Circle { r, .. } if r > 0.0));
-    assert!(matches!(drawn[1], ScreenMark::Arrow { .. }));
-    assert!(matches!(drawn[2], ScreenMark::Rect { .. }));
-    assert_eq!(drawn[3], ScreenMark::Clear);
+    assert!(matches!(shown(&drawn[0]), (Shape::Circle, Some(r)) if r[2] > 0.0));
+    assert_eq!(shown(&drawn[1]).0, Shape::Arrow);
+    assert_eq!(shown(&drawn[2]).0, Shape::Highlight);
+    assert_eq!(drawn[3], Drawing::Clear);
     assert!(h.posted.borrow().is_empty(), "drawing posts no input");
+}
+
+#[test]
+fn the_full_draw_grammar_reaches_the_overlay() {
+    use freefall_client_core::draw::{Drawing, Shape};
+    let (mut c, mut brain, h) = session(Mode::Guide, false);
+    assert!(c.capture_once().unwrap());
+    while !brain.idle() {}
+    let marks: Drawings = Default::default();
+    c.set_marks(Box::new(Recorded(marks.clone())));
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "c1", "line": "box 10 10 50 20 \"Save\" @save color=green keep", "frame_seq": 1},
+            {"cmd_id": "c2", "line": "pen 20 20 10 0 0 10 speed=fast", "frame_seq": 1},
+            {"cmd_id": "c3", "line": "step 1 30 30 \"First\"", "frame_seq": 1},
+            {"cmd_id": "c4", "line": "card 40 40 \"One\\nTwo\"", "frame_seq": 1},
+            {"cmd_id": "c5", "line": "answer \"## Done\\nIt worked.\"", "frame_seq": 1},
+            {"cmd_id": "c6", "line": "erase @save", "frame_seq": 1},
+            {"cmd_id": "c7", "line": "erase 0 0 100 100", "frame_seq": 1},
+            {"cmd_id": "c8", "line": "label 5 5 \"Enter your password\"", "frame_seq": 1},
+            {"cmd_id": "c9", "line": "box #1", "frame_seq": 1},
+        ]),
+    );
+    for res in &r[..7] {
+        assert_eq!(res["ok"], json!(true), "{res}");
+        assert_eq!(res["observed"]["via"], json!("overlay"), "{res}");
+    }
+    assert!(r[7]["error"].as_str().unwrap().contains("password"), "{}", r[7]);
+    assert!(r[8]["ok"] == json!(false), "#N needs a table: {}", r[8]);
+    let drawn = marks.borrow();
+    let shapes: Vec<_> = drawn[..5].iter().map(|d| shown(d).0).collect();
+    assert_eq!(
+        shapes,
+        [Shape::Box, Shape::Pen, Shape::Step, Shape::Card, Shape::Answer]
+    );
+    assert_eq!(shown(&drawn[4]).1, None, "the overlay picks the answer card's place");
+    assert_eq!(drawn[5], Drawing::EraseId("save".into()));
+    assert!(matches!(drawn[6], Drawing::EraseRect(_)));
+    assert!(h.posted.borrow().is_empty(), "drawing posts no input");
+}
+
+#[test]
+fn drawings_on_elements_follow_the_table_and_never_cover_a_password_field() {
+    use freefall_client_core::draw::Shape;
+    let (mut c, mut brain, h) = session(Mode::Guide, true);
+    let password = AxNode {
+        role: "field".into(),
+        title: Some("Password".into()),
+        enabled: true,
+        secure: true,
+        owner: Some(APP),
+        rect: [300, 400, 200, 30],
+        ..Default::default()
+    };
+    h.tree
+        .borrow_mut()
+        .extend([button("Search", [600, 300, 80, 30], true), password]);
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    brain.expect("ax.elements");
+    let marks: Drawings = Default::default();
+    c.set_marks(Box::new(Recorded(marks.clone())));
+    let el = |n| json!({"table": "t1", "n": n});
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "c1", "line": "box #1 \"Search\"", "frame_seq": 1, "element": el(1)},
+            {"cmd_id": "c2", "line": "arrow #1", "frame_seq": 1, "element": el(1)},
+            {"cmd_id": "c3", "line": "circle 400 415 10", "frame_seq": 1},
+            {"cmd_id": "c4", "line": "box #9", "frame_seq": 1, "element": el(9)},
+            {"cmd_id": "c5", "line": "box 600 300 80 30", "frame_seq": 1},
+        ]),
+    );
+    assert_eq!(r[0]["ok"], json!(true), "{}", r[0]);
+    assert_eq!(r[1]["ok"], json!(true), "{}", r[1]);
+    assert!(
+        r[2]["error"].as_str().unwrap().starts_with("draw_secure_field"),
+        "{}",
+        r[2]
+    );
+    assert_eq!(r[3]["error"], json!("stale_target"));
+    let drawn = marks.borrow();
+    assert_eq!(drawn.len(), 3);
+    let (shape, on_element) = shown(&drawn[0]);
+    assert_eq!(shape, Shape::Box);
+    // The element's rect on the screen, 4 px out on each side.
+    let (on, at) = (on_element.unwrap(), shown(&drawn[2]).1.unwrap());
+    let want = [at[0] - 4.0, at[1] - 4.0, at[2] + 8.0, at[3] + 8.0];
+    assert!(
+        on.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-9),
+        "{on:?} vs {want:?}"
+    );
+    assert!(h.posted.borrow().is_empty() && h.acted.borrow().is_empty());
+}
+
+#[test]
+fn only_a_client_with_an_overlay_offers_the_draw_capability() {
+    for overlay in [false, true] {
+        let (client_end, brain_end) = mem_pair();
+        let mut brain = Brain(brain_end);
+        brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+        let mut c = Client::new(
+            ClientConfig::new("freefall-test/0.1"),
+            client_end,
+            fakes::backends(None).0,
+        );
+        if overlay {
+            c.set_marks(Box::new(Recorded(Default::default())));
+        }
+        c.start(Duration::from_secs(1)).unwrap();
+        let caps = brain.expect("session.create")["capabilities"].clone();
+        assert_eq!(caps.as_array().unwrap().contains(&json!("draw")), overlay, "{caps}");
+    }
 }
 
 #[test]

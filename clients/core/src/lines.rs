@@ -15,16 +15,13 @@
 //! `type hello` arrive like that and must mean here what the brain checked.
 //! Element lines always arrive in the form above.
 //!
-//! The four v1 marks, which the brain sends every client in every mode (Guide
-//! included) and which post no input: `circle X Y R`, `arrow X1 Y1 X2 Y2`,
-//! `highlight X Y W H` and `clear` ([`Mark`]). A client with an overlay draws
-//! them; one without acknowledges them as no input.
-//!
-//! TODO(draw): the rest of drawing on screen (box, step, label, card, pen,
-//! marker, erase, answer, options, `#N`; `x-draw` in
-//! protocol/freefall-protocol.v1.json) is not implemented on Windows and Linux
-//! yet. These clients do not send the `draw` capability, so the brain sends
-//! them only `point` and the v1 lines.
+//! Draw lines ([`crate::draw`]), which the brain sends in every mode (Guide
+//! included) and which post no input: the four v1 marks (`circle X Y R`,
+//! `arrow X1 Y1 X2 Y2`, `highlight X Y W H`, `clear`) and, to a client that
+//! sends the `draw` capability, the full grammar (box, ellipse, line, stroke,
+//! step, label, card, text, pen, marker, erase, answer, options, `#N`). A
+//! client with an overlay draws them; one without acknowledges them as no
+//! input.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Button {
@@ -95,17 +92,8 @@ pub enum Line {
     NoInput {
         verb: String,
     },
-    /// A v1 mark drawn on the screen (no input).
-    Mark(Mark),
-}
-
-/// The v1 marks, in frame pixels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mark {
-    Circle { x: i64, y: i64, r: i64 },
-    Arrow { x1: i64, y1: i64, x2: i64, y2: i64 },
-    Highlight { x: i64, y: i64, w: i64, h: i64 },
-    Clear,
+    /// A drawing on the screen (no input).
+    Draw(crate::draw::DrawSpec),
 }
 
 pub const MAX_TYPE_CHARS: usize = 2_000;
@@ -130,7 +118,7 @@ impl Line {
         }
     }
     pub fn posts_input(&self) -> bool {
-        !matches!(self, Line::NoInput { .. } | Line::Wait { .. } | Line::Mark(_))
+        !matches!(self, Line::NoInput { .. } | Line::Wait { .. } | Line::Draw(_))
     }
 }
 
@@ -142,7 +130,7 @@ fn tokens(rest: &str) -> impl Iterator<Item = &str> {
 
 /// A whole or decimal number in the i32 range, rounded half to even like the
 /// Python and Swift parsers. No exponents.
-fn int(tok: Option<&str>) -> Result<i64, String> {
+pub(crate) fn int(tok: Option<&str>) -> Result<i64, String> {
     let t = tok.ok_or("missing number")?;
     let unsigned = t.strip_prefix('-').unwrap_or(t);
     let (whole, part) = unsigned.split_once('.').unwrap_or((unsigned, "0"));
@@ -181,7 +169,7 @@ fn is_quoted(s: &str) -> bool {
 /// The text of a line: quoted (`"` or `'`, with `\\ \" \' \n \t` escapes) or as
 /// written. An unknown escape stays as it is, so the client types exactly the
 /// text the brain checked.
-fn unquote(s: &str) -> Result<String, String> {
+pub(crate) fn unquote(s: &str) -> Result<String, String> {
     let s = s.trim();
     let Some(quote) = s.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
         return Ok(s.into());
@@ -271,6 +259,9 @@ pub fn parse(line: &str) -> Result<Line, String> {
     let right = matches!(word.as_str(), "rightclick" | "right_click");
     let verb = canonical(&word);
     let rest = rest.trim();
+    if let Some(shape) = crate::draw::Shape::from_verb(verb) {
+        return crate::draw::parse(shape, rest).map(Line::Draw);
+    }
     if verb == "focus" || (matches!(verb, "press" | "click" | "type") && rest.starts_with('#')) {
         return element(verb, right, rest);
     }
@@ -352,35 +343,6 @@ pub fn parse(line: &str) -> Result<Line, String> {
             Line::Open { target }
         }
         "inspect" | "say" | "done" | "note" | "task" | "point" => Line::NoInput { verb: verb.into() },
-        "circle" | "arrow" | "highlight" if rest.starts_with('#') => {
-            return Err(format!("{verb} #N is not supported by this client"));
-        }
-        "circle" => {
-            let (x, y, r) = (int(toks.next())?, int(toks.next())?, int(toks.next())?);
-            if r <= 0 {
-                return Err("circle needs a radius above 0".into());
-            }
-            Line::Mark(Mark::Circle { x, y, r })
-        }
-        "arrow" => Line::Mark(Mark::Arrow {
-            x1: int(toks.next())?,
-            y1: int(toks.next())?,
-            x2: int(toks.next())?,
-            y2: int(toks.next())?,
-        }),
-        "highlight" => {
-            let (x, y, w, h) = (
-                int(toks.next())?,
-                int(toks.next())?,
-                int(toks.next())?,
-                int(toks.next())?,
-            );
-            if w <= 0 || h <= 0 {
-                return Err("highlight needs a width and height above 0".into());
-            }
-            Line::Mark(Mark::Highlight { x, y, w, h })
-        }
-        "clear" => Line::Mark(Mark::Clear),
         "" => return Err("empty line".into()),
         other => return Err(format!("unknown verb {other}")),
     })
@@ -454,31 +416,26 @@ mod tests {
     }
 
     #[test]
-    fn the_v1_marks_parse_and_post_no_input() {
-        assert_eq!(
-            parse("circle 10 20 5").unwrap(),
-            Line::Mark(Mark::Circle { x: 10, y: 20, r: 5 })
-        );
-        assert_eq!(
-            parse("arrow 1, 2, 30, 40").unwrap(),
-            Line::Mark(Mark::Arrow {
-                x1: 1,
-                y1: 2,
-                x2: 30,
-                y2: 40
-            })
-        );
-        assert_eq!(
-            parse("highlight 5 6 70 80").unwrap(),
-            Line::Mark(Mark::Highlight {
-                x: 5,
-                y: 6,
-                w: 70,
-                h: 80
-            })
-        );
-        assert_eq!(parse("clear").unwrap(), Line::Mark(Mark::Clear));
-        for l in ["circle 1 2 3", "arrow 1 2 3 4", "highlight 1 2 3 4", "clear"] {
+    fn draw_lines_parse_and_post_no_input() {
+        use crate::draw::Shape;
+        let shape = |l: &str| match parse(l).unwrap() {
+            Line::Draw(d) => d.shape(),
+            other => panic!("{l}: {other:?}"),
+        };
+        assert_eq!(shape("circle 10 20 5"), Shape::Circle);
+        assert_eq!(shape("arrow 1, 2, 30, 40"), Shape::Arrow);
+        assert_eq!(shape("highlight 5 6 70 80"), Shape::Highlight);
+        assert_eq!(shape("clear"), Shape::Clear);
+        assert_eq!(shape(r#"box #3 "Save" @s keep"#), Shape::Box);
+        assert_eq!(shape(r#"answer "Done""#), Shape::Answer);
+        for l in [
+            "circle 1 2 3",
+            "arrow 1 2 3 4",
+            "highlight 1 2 3 4",
+            "clear",
+            "pen 1 1 2 2",
+            "label 1 2 \"x\"",
+        ] {
             assert!(!parse(l).unwrap().posts_input(), "{l}");
         }
         for bad in [
@@ -486,10 +443,14 @@ mod tests {
             "circle 1 2",
             "highlight 1 2 0 4",
             "arrow 1 2 3",
-            "circle #3",
+            "line #3",
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn hold_and_release_keys() {
         assert_eq!(parse("hold Control").unwrap(), Line::Hold { key: "control".into() });
         assert_eq!(
             parse("hold mouse").unwrap(),
