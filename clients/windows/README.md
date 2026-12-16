@@ -22,8 +22,21 @@ mode (Background by default, as on macOS) or quit. If nothing answers at a
 loopback brain URL, the tray starts the brain once, with `FREEFALL_PYTHON`,
 the installer's `brain\python\python.exe`, or a checkout's
 `.venv\Scripts\python.exe`, logs it to `%LOCALAPPDATA%\Freefall\brain.log`,
-and stops it on Quit. Model keys come from the environment the tray starts
-in, as with `freefall serve`.
+and stops it on Quit.
+
+**Model and API keys.** The tray's **Model** menu offers the same providers
+as the macOS app (OpenAI by default; Anthropic, Gemini, OpenRouter,
+DeepSeek, Local with Ollama, the ChatGPT plan, Demo). Picking one is saved
+and restarts the brain the tray started with `--provider` and only the keys
+that brain needs: the provider's, plus the OpenAI key, which the brain uses
+for speech to text. `--tray --provider NAME` pins one for a single run.
+Keys live in Windows Credential Manager, per user and on this PC only
+(`Freefall:OPENAI_API_KEY` and so on): **Set ... key** in the menu, or
+`freefall-windows --set-key openai`, asks for the key in a console with
+echo off. The key is never accepted on the command line. `--keys` lists
+which keys are saved (never their values) and `--delete-key PROVIDER`
+removes one. A key already set in the environment is used when none is
+saved.
 
 **Voice.** `--listen 15` opens the default microphone, records your request
 for up to 15 seconds (Enter sends sooner) and closes it again; the client
