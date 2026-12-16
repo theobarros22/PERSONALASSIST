@@ -760,6 +760,42 @@ fn stop_cuts_a_wait_short_and_drops_what_follows() {
 
 // ------------------------------------------------------------ consent UI
 
+#[test]
+fn fake_brain_sends_only_the_approved_notepad_step() {
+    for approved in [true, false] {
+        let (mut c, mut brain, h) = session(Mode::Background, true);
+        h.tree
+            .borrow_mut()
+            .push(button("Disposable Notepad", [600, 300, 80, 30], true));
+        c.capture_once().unwrap();
+        brain.expect("media");
+        brain.expect("media.frame.meta");
+        brain.expect("ax.elements");
+        let asked = with_consent(&mut c, false, &[approved]);
+        brain.say(
+            "confirm.request",
+            json!({"confirm_id":"k1", "cmd_id":"c1", "summary":"press disposable Notepad", "countdown_s":2}),
+        );
+        c.pump(T).unwrap();
+        let reply = brain.expect("confirm.reply");
+        assert_eq!(reply, json!({"confirm_id":"k1", "approved":approved}));
+        assert_eq!(asked.borrow().len(), 1);
+        assert!(h.acted.borrow().is_empty());
+        if reply["approved"] == true {
+            let r = command(
+                &mut brain,
+                &mut c,
+                json!([{ "cmd_id":"c1", "line":"press #1", "frame_seq":1, "mode":"background", "element":{"table":"t1", "n":1} }]),
+            );
+            assert_eq!(r[0]["ok"], true, "{r:?}");
+            assert_eq!(h.acted.borrow().len(), 1);
+        } else {
+            assert!(h.acted.borrow().is_empty());
+        }
+        assert!(h.posted.borrow().is_empty());
+    }
+}
+
 fn with_consent(
     c: &mut Client<MemTransport>,
     drive: bool,
