@@ -22,7 +22,8 @@ mode (Background by default, as on macOS) or quit. If nothing answers at a
 loopback brain URL, the tray starts the brain once, with `FREEFALL_PYTHON`,
 the installer's `brain\python\python.exe`, or a checkout's
 `.venv\Scripts\python.exe`, logs it to `%LOCALAPPDATA%\Freefall\brain.log`,
-and stops it on Quit. Model keys come from the environment the tray starts
+and stops it on Quit. The brain runs in a Windows job tied to the tray, so it
+also stops when the tray is ended any other way (a crash, Task Manager). Model keys come from the environment the tray starts
 in, as with `freefall serve`.
 
 **Voice.** `--listen 15` opens the default microphone, records your request
