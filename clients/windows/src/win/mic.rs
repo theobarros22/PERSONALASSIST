@@ -22,12 +22,15 @@ use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
 pub fn record_request(max: Duration) -> Result<Vec<u8>, String> {
     let send = Arc::new(AtomicBool::new(false));
     let flag = send.clone();
-    // Enter sends sooner. The thread may outlive the recording when time
-    // runs out first; it only sets a flag nobody reads any more.
+    // Enter sends sooner. Without a terminal (stdin closed or redirected
+    // empty) only the time limit ends the recording. The thread may outlive
+    // the recording when time runs out first; it only sets a flag nobody
+    // reads any more.
     std::thread::spawn(move || {
         let mut line = String::new();
-        let _ = std::io::stdin().lock().read_line(&mut line);
-        flag.store(true, Ordering::SeqCst);
+        if matches!(std::io::stdin().lock().read_line(&mut line), Ok(n) if n > 0) {
+            flag.store(true, Ordering::SeqCst);
+        }
     });
     eprintln!(
         "Microphone on: say your request, then press Enter to send (at most {} s).",
