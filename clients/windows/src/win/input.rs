@@ -18,9 +18,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyboardLayout, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS,
     KEYBDINPUT, MAPVK_VK_TO_VSC, MOUSE_EVENT_FLAGS, MOUSEINPUT, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VkKeyScanExW,
 };
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GUITHREADINFO, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowThreadProcessId,
-    PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
+    BringWindowToTop, GUITHREADINFO, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics,
+    GetWindowThreadProcessId, IsIconic, PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, SW_RESTORE, SetForegroundWindow, ShowWindow, WindowFromPoint,
 };
 
 use super::{monitor, probe};
@@ -73,6 +75,55 @@ fn focus_window(target: TargetBinding) -> Result<HWND, String> {
             return Err("off_target_window".into());
         }
         Ok(h)
+    }
+}
+
+/// Drive mode, Private mode: bring the bound app's topmost window to the
+/// front when another window is there (the user approved driving this app on
+/// the consent card; no other app is ever brought forward). Restores it when
+/// minimized. Returns whether it is in front now; on false the batch is
+/// refused as before (off_target_window). Each time it acts it says so on
+/// stderr, which the run log keeps.
+fn bring_to_front(target: TargetBinding) -> bool {
+    // SAFETY: plain window calls on a window of the bound target, checked
+    // with owned_by; the thread attachment is undone before returning.
+    unsafe {
+        if owned_by(GetForegroundWindow(), target) {
+            return true;
+        }
+        let Some(top) = winlist::paint_order(&probe::windows(), target)
+            .last()
+            .map(|(h, _)| probe::hwnd(*h))
+        else {
+            return false;
+        };
+        if !owned_by(top, target) {
+            return false;
+        }
+        if IsIconic(top).as_bool() {
+            let _ = ShowWindow(top, SW_RESTORE);
+        }
+        let mut done = SetForegroundWindow(top).as_bool() && owned_by(GetForegroundWindow(), target);
+        if !done {
+            // Windows lets a process take the foreground only in some cases;
+            // sharing the foreground thread's input state is the documented
+            // way for a process the user is driving through.
+            let front = GetWindowThreadProcessId(GetForegroundWindow(), None);
+            let me = GetCurrentThreadId();
+            if front != 0 && front != me && AttachThreadInput(me, front, true).as_bool() {
+                let _ = BringWindowToTop(top);
+                let _ = SetForegroundWindow(top);
+                let _ = AttachThreadInput(me, front, false);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            done = owned_by(GetForegroundWindow(), target);
+        }
+        eprintln!(
+            "drive: {} the target app to the front (pid {})",
+            if done { "brought" } else { "could not bring" },
+            target.pid
+        );
+        done
     }
 }
 
@@ -216,7 +267,12 @@ impl WinInput {
         )?;
         if let Some(target) = target {
             // Private mode: the pointer and the keys stay on the bound app,
-            // as in background mode. Checked before anything is sent.
+            // as in background mode. Checked before anything is sent. When
+            // another window is in front, the bound app is brought forward
+            // first (only that app, which the user approved for Drive).
+            if keys::needs_front(events) {
+                bring_to_front(target);
+            }
             let mut cursor = POINT::default();
             // SAFETY: plain reads; results are checked before use.
             let (cursor, front) = unsafe {
