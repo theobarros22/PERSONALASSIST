@@ -139,3 +139,26 @@ def test_padded_portuguese_falls_through_promptly():
         assert instant.match(f'digite "A{gap}B"') == Intent("type", text=f"A{gap}B")
         elapsed.append(time.perf_counter() - start)
     assert min(elapsed) < 0.05, elapsed
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Abre una pestaña nueva.",
+        "abre la carpeta de descargas",
+        "Abre el navegador",
+        "abra los ajustes",
+        "abrir mis documentos",
+    ],
+)
+def test_spanish_open_is_not_read_as_portuguese(text):
+    # "abre" is Spanish too: these go to the model, as before the Portuguese
+    # grammar existed, instead of becoming `open "una pestaña nueva"`.
+    for platform in ("windows", "macos", "linux"):
+        assert instant.match(text, platform=platform) is None
+
+
+def test_portuguese_open_still_works_next_to_spanish():
+    assert instant.match("abra o Bloco de Notas", platform="windows") == instant.match(
+        "open Bloco de Notas", platform="windows"
+    )
