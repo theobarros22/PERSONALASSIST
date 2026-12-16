@@ -421,3 +421,23 @@ def test_client_clock_mapping_needs_both_clocks():
     assert client_to_session(None, f) is None
     assert client_to_session(4.5, None) is None
     assert client_to_session(4.5, Frame(b"", 1, 1, 10.0)) is None
+
+
+def test_the_planner_gets_today_s_date():
+    import datetime as dt
+
+    from freefall.brain.prompt import today_line
+
+    now = dt.datetime(2026, 12, 16, 13, 45, tzinfo=dt.timezone(dt.timedelta(hours=-3), "-03"))
+    assert today_line(now) == "2026-12-16 (Wednesday), 13:45 -03"
+    ctx = build_context(
+        task="write today's date",
+        frame=Frame(b"j", 10, 10, 0.0),
+        turn=1,
+        max_turns=6,
+        held="",
+        confirmed=[],
+        feedback=[],
+        today=today_line(now),
+    )
+    assert "Today (the user's computer): 2026-12-16 (Wednesday), 13:45 -03" in ctx.splitlines()[1]

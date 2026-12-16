@@ -298,6 +298,16 @@ def system_prompt(
     return prompt + el + (POINT_PROMPT if pointer else "") + seen + _language_hint(language)
 
 
+def today_line(now=None) -> str:
+    """The local date and time, unambiguous in any language: the model
+    otherwise writes a date from its training (Windows test 2026-12-16:
+    "today's date" came out as 23/05/2024)."""
+    import datetime as _dt
+
+    now = now or _dt.datetime.now().astimezone()
+    return now.strftime("%Y-%m-%d (%A), %H:%M") + (f" {now.tzname()}" if now.tzname() else "")
+
+
 def build_context(
     *,
     task: str,
@@ -318,10 +328,13 @@ def build_context(
     elements_truncated: bool = False,
     guide: bool = False,
     app_notes: tuple[str, list[str]] | None = None,
+    today: str = "",
 ) -> str:
     d = frame.display
     grid = space == "norm1000"
     lines = [f"{'User asks' if guide else 'Task'}: {task}"]
+    if today:
+        lines.append(f"Today (the user's computer): {today}")
     if transcript:
         lines.append("User said (latest last): " + " | ".join(transcript[-5:]))
     if tasks_summary and tasks_summary != "none":
