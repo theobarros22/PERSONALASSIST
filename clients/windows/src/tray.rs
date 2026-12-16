@@ -23,6 +23,9 @@ pub const MIN_TALK: Duration = Duration::from_millis(300);
 pub const MAX_TALK: Duration = Duration::from_secs(audio::MAX_SECONDS);
 /// How long one request may run before its process gives up.
 pub const RUN_SECONDS: u64 = 120;
+/// Set on the key prompt the tray opens: on an error it waits for Enter, so
+/// the message stays readable before its console closes.
+pub const KEY_PROMPT_FROM_TRAY: &str = "FREEFALL_KEY_PROMPT_FROM_TRAY";
 
 /// The tray's command line: `--tray [--brain URL] [--mode MODE]`.
 #[derive(Debug, Clone, PartialEq)]

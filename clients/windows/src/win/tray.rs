@@ -27,22 +27,29 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW, GetCursorPos,
-    GetMessageW, IDI_APPLICATION, KillTimer, LoadIconW, MF_CHECKED, MF_SEPARATOR, MF_STRING, MSG, PostMessageW,
-    PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
-    TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER,
-    WNDCLASSW, WS_OVERLAPPED,
+    GetMessageW, IDI_APPLICATION, KillTimer, LoadIconW, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG,
+    PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP,
+    WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
 };
 use windows::core::{PCWSTR, w};
 
-use super::mic;
+use super::{creds, mic};
+use crate::providers::{self, Provider};
 use crate::tray::{self, Talk, TalkAction, TrayArgs};
 
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_DONE: u32 = WM_APP + 2;
+/// The key prompt closed: wparam 1 when a key was saved.
+const WM_KEY_SAVED: u32 = WM_APP + 3;
 const HOTKEY_ID: i32 = 1;
 const TIMER_ID: usize = 1;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
 const CMD_QUIT: usize = 100;
+const CMD_SET_KEY: usize = 30;
+/// Model menu items: CMD_PROVIDER + index in `providers::PROVIDERS`.
+const CMD_PROVIDER: usize = 40;
 const MODES: [(usize, Mode); 4] = [
     (10, Mode::DryRun),
     (11, Mode::Background),
@@ -60,7 +67,10 @@ struct App {
     recorder: Option<JoinHandle<Result<Vec<u8>, String>>>,
     /// The finished request's summary, handed over with WM_DONE.
     done: Arc<Mutex<Option<String>>>,
+    /// The brain this tray started (None: another brain was already up).
     brain: Option<Child>,
+    /// The model the brain the tray starts uses (Model menu).
+    provider: &'static Provider,
 }
 
 thread_local! {
@@ -114,11 +124,16 @@ pub fn run(args: TrayArgs) -> Result<(), String> {
             recorder: None,
             done: Arc::new(Mutex::new(None)),
             brain: None,
+            provider: providers::chosen(saved_provider().as_deref()),
         };
         icon(&app, NIM_ADD, None);
         let started = start_brain(&mut app);
-        if let Some(note) = started {
-            icon(&app, NIM_MODIFY, Some(&note));
+        let note = [started, missing_keys(app.provider)]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        if !note.is_empty() {
+            icon(&app, NIM_MODIFY, Some(&note.join(" ")));
         }
         APP.with(|a| *a.borrow_mut() = Some(app));
 
@@ -139,6 +154,60 @@ pub fn run(args: TrayArgs) -> Result<(), String> {
     Ok(())
 }
 
+/// %LOCALAPPDATA%\Freefall: the brain log and the saved model choice.
+fn app_dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("Freefall")
+}
+
+fn saved_provider() -> Option<String> {
+    std::fs::read_to_string(providers::settings_file(&app_dir())).ok()
+}
+
+fn save_provider(p: &Provider) {
+    let dir = app_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(providers::settings_file(&dir), p.name);
+}
+
+/// What to tell the user about keys the chosen model needs and does not have.
+fn missing_keys(p: &Provider) -> Option<String> {
+    let missing: Vec<&str> = providers::brain_key_envs(p)
+        .into_iter()
+        .filter(|env| !creds::available(env))
+        .collect();
+    if missing.is_empty() {
+        return None;
+    }
+    let speech_only = missing == [providers::SPEECH_KEY_ENV] && p.key_env != Some(providers::SPEECH_KEY_ENV);
+    Some(if speech_only {
+        "No OpenAI key saved: talking needs it for speech to text. Right-click the icon > Set OpenAI key.".into()
+    } else {
+        format!("No {} key saved: right-click the icon > Set {} key.", p.name, p.name)
+    })
+}
+
+/// Stop the brain this tray started and start it again (new model or key).
+/// A brain the tray did not start is left alone.
+fn restart_brain(app: &mut App) -> String {
+    let Some(mut old) = app.brain.take() else {
+        return format!(
+            "A brain this tray did not start is running: restart it with --provider {} to use {}.",
+            app.provider.spec(),
+            app.provider.name
+        );
+    };
+    let _ = old.kill();
+    let _ = old.wait();
+    let started = start_brain(app).unwrap_or_default();
+    match missing_keys(app.provider) {
+        Some(m) => format!("{started} {m}"),
+        None => started,
+    }
+}
+
 /// Start the brain when nothing answers at a loopback brain URL. Returns a
 /// note for the user when something needs saying.
 fn start_brain(app: &mut App) -> Option<String> {
@@ -153,10 +222,7 @@ fn start_brain(app: &mut App) -> Option<String> {
             "No brain is running and none was found to start. Set FREEFALL_PYTHON or run `freefall serve`.".into(),
         );
     };
-    let log_dir = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("Freefall");
+    let log_dir = app_dir();
     let _ = std::fs::create_dir_all(&log_dir);
     let log = std::fs::File::create(log_dir.join("brain.log")).ok();
     let (out, err) = match log
@@ -166,18 +232,29 @@ fn start_brain(app: &mut App) -> Option<String> {
         Some((Some(a), b)) => (Stdio::from(a), Stdio::from(b)),
         _ => (Stdio::null(), Stdio::null()),
     };
-    match Command::new(&python)
-        .args(tray::brain_args(port))
+    let mut cmd = Command::new(&python);
+    cmd.args(tray::brain_args(port))
+        .args(["--provider", &app.provider.spec()])
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .stdout(out)
-        .stderr(err)
-        .spawn()
-    {
+        .stderr(err);
+    // Only the keys this brain needs, from Credential Manager (a key already
+    // in the environment is kept when none is saved).
+    let wanted = providers::brain_key_envs(app.provider);
+    for env in providers::key_envs() {
+        if !wanted.contains(&env) {
+            cmd.env_remove(env);
+        } else if let Ok(Some(key)) = creds::read(env) {
+            cmd.env(env, key);
+        }
+    }
+    match cmd.spawn() {
         Ok(child) => {
             app.brain = Some(child);
             Some(format!(
-                "Brain started. Hold Ctrl+Space and talk. Log: {}",
+                "Brain started with {}. Hold Ctrl+Space and talk. Log: {}",
+                app.provider.name,
                 log_dir.join("brain.log").display()
             ))
         }
@@ -232,6 +309,17 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 app.talk.finished();
                 let text = app.done.lock().ok().and_then(|mut d| d.take());
                 icon(app, NIM_MODIFY, text.as_deref());
+            });
+            LRESULT(0)
+        }
+        WM_KEY_SAVED => {
+            with_app(|app| {
+                let text = if wparam.0 == 1 {
+                    format!("{} key saved. {}", app.provider.name, restart_brain(app))
+                } else {
+                    "No key was saved.".into()
+                };
+                icon(app, NIM_MODIFY, Some(&text));
             });
             LRESULT(0)
         }
@@ -348,6 +436,40 @@ fn menu(app: &mut App) {
     // SAFETY: a popup menu we create, show and destroy here.
     unsafe {
         let Ok(m) = CreatePopupMenu() else { return };
+        let Ok(models) = CreatePopupMenu() else {
+            let _ = DestroyMenu(m);
+            return;
+        };
+        for (i, p) in providers::PROVIDERS.iter().enumerate() {
+            let flags = if p == app.provider {
+                MF_STRING | MF_CHECKED
+            } else {
+                MF_STRING
+            };
+            let missing = p.key_env.is_some_and(|env| !creds::available(env));
+            let label = if missing {
+                format!("{} (no key)", p.name)
+            } else {
+                p.name.to_string()
+            };
+            let label: Vec<u16> = label.encode_utf16().chain([0]).collect();
+            let _ = AppendMenuW(models, flags, CMD_PROVIDER + i, PCWSTR(label.as_ptr()));
+        }
+        let title: Vec<u16> = format!("Model: {}", app.provider.name)
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        let _ = AppendMenuW(m, MF_POPUP, models.0 as usize, PCWSTR(title.as_ptr()));
+        let set_key: Vec<u16> = format!("Set {} key...", app.provider.name)
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        if app.provider.key_env.is_some() {
+            let _ = AppendMenuW(m, MF_STRING, CMD_SET_KEY, PCWSTR(set_key.as_ptr()));
+        } else if !creds::available(providers::SPEECH_KEY_ENV) {
+            let _ = AppendMenuW(m, MF_STRING, CMD_SET_KEY, w!("Set OpenAI key (speech to text)..."));
+        }
+        let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());
         for (id, mode) in MODES {
             let flags = if mode == app.args.mode {
                 MF_STRING | MF_CHECKED
@@ -366,13 +488,55 @@ fn menu(app: &mut App) {
         let _ = GetCursorPos(&mut at);
         let _ = SetForegroundWindow(app.hwnd);
         let chosen = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, at.x, at.y, None, app.hwnd, None);
+        // Destroying the menu destroys the Model submenu with it.
         let _ = DestroyMenu(m);
         let chosen = chosen.0 as usize;
         if chosen == CMD_QUIT {
             PostQuitMessage(0);
+        } else if chosen == CMD_SET_KEY {
+            let p = if app.provider.key_env.is_some() {
+                app.provider
+            } else {
+                providers::chosen(Some("openai"))
+            };
+            ask_for_key(app, p);
+        } else if let Some(p) = chosen
+            .checked_sub(CMD_PROVIDER)
+            .and_then(|i| providers::PROVIDERS.get(i))
+        {
+            if p != app.provider {
+                app.provider = p;
+                save_provider(p);
+                let text = restart_brain(app);
+                icon(app, NIM_MODIFY, Some(&format!("Model: {}. {text}", p.name)));
+            }
         } else if let Some((_, mode)) = MODES.iter().find(|(id, _)| *id == chosen) {
             app.args.mode = *mode;
             icon(app, NIM_MODIFY, None);
         }
     }
+}
+
+/// Open a console that asks for the key with echo off (`--set-key`), and
+/// tell the window when it closes. The key never passes through the tray.
+fn ask_for_key(app: &mut App, p: &'static Provider) {
+    let exe = app.exe.clone();
+    let hwnd = app.hwnd.0 as isize;
+    std::thread::spawn(move || {
+        let saved = Command::new(&exe)
+            .args(["--set-key", p.vendor])
+            .env(tray::KEY_PROMPT_FROM_TRAY, "1")
+            .creation_flags(CREATE_NEW_CONSOLE)
+            .status()
+            .is_ok_and(|s| s.success());
+        // SAFETY: posting to our tray window; a failed post only loses the note.
+        let _ = unsafe {
+            PostMessageW(
+                Some(HWND(hwnd as *mut _)),
+                WM_KEY_SAVED,
+                WPARAM(saved as usize),
+                LPARAM(0),
+            )
+        };
+    });
 }

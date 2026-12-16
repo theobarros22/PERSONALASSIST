@@ -29,6 +29,7 @@ pub mod consent_ui;
 pub mod frame;
 pub mod hooks;
 pub mod keys;
+pub mod providers;
 pub mod tray;
 pub mod uia;
 pub mod winlist;
@@ -60,6 +61,22 @@ pub fn disclosure(a: &Args) -> String {
 /// Windows backends (Windows only).
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(cmd) = providers::parse_key_command(&args) {
+        return match cmd.and_then(run_key_command) {
+            Ok(text) => {
+                println!("{text}");
+                0
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                if std::env::var_os(tray::KEY_PROMPT_FROM_TRAY).is_some() {
+                    eprintln!("Press Enter to close.");
+                    let _ = std::io::stdin().read_line(&mut String::new());
+                }
+                1
+            }
+        };
+    }
     if let Some(t) = tray::parse_tray_args(&args) {
         return match t {
             Ok(t) => runner::exit_code(run_tray(t)),
@@ -115,6 +132,17 @@ fn run_tray(t: tray::TrayArgs) -> Result<(), String> {
     // SAFETY: detaches this process from its console; nothing reads it later.
     let _ = unsafe { windows::Win32::System::Console::FreeConsole() };
     win::tray::run(t)
+}
+
+/// `--set-key`, `--delete-key`, `--keys`: Credential Manager (Windows only).
+#[cfg(windows)]
+fn run_key_command(cmd: providers::KeyCommand) -> Result<String, String> {
+    win::creds::run(cmd)
+}
+
+#[cfg(not(windows))]
+fn run_key_command(_: providers::KeyCommand) -> Result<String, String> {
+    Err("API keys are kept in Windows Credential Manager: run this on Windows".into())
 }
 
 #[cfg(not(windows))]
