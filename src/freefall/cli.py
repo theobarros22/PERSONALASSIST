@@ -1487,12 +1487,24 @@ def _notes_json(args, cfg, store) -> int:
     return 0 if out["ok"] else 1
 
 
+# Keyed planners that see images and answer JSON well enough to be the
+# step_done and risk checker when the configured one has no key.
+VISION_CHECKERS = frozenset({"gemini", "anthropic", "openrouter"})
+
+
 def serve_notes(cfg: Config) -> list[str]:
     """Adjust cfg for an unattended brain and say what changed, in plain words."""
     notes = []
     if not _vendor_has_key(cfg, cfg.decider):
-        notes.append(f"safety checker {cfg.decider} has no key, using the offline 'local' checker")
-        cfg.decider = "local"
+        planner = _key_vendor(cfg.provider)
+        if planner in VISION_CHECKERS and _vendor_has_key(cfg, cfg.provider):
+            # The planner already sees the screen: let it check too, instead of
+            # the offline checker, which only guesses whether a task is done.
+            notes.append(f"safety checker {cfg.decider} has no key, using the model itself (structured:{cfg.provider})")
+            cfg.decider = f"structured:{cfg.provider}"
+        else:
+            notes.append(f"safety checker {cfg.decider} has no key, using the offline 'local' checker")
+            cfg.decider = "local"
     if (
         not _vendor_has_key(cfg, cfg.stt)
         and _key_vendor(cfg.provider) == "deepseek"

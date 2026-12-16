@@ -275,6 +275,23 @@ def test_step_done_timeout_does_not_report_success_or_repeat_an_action():
     assert len(provider.calls) == 1 and len(clicks(backend)) == 1
 
 
+def test_the_offline_checker_never_confirms_a_done():
+    """Its step_done is a fixed 0.5 guess: a task it "confirms" stays unverified
+    (Windows test 2026-12-16: requests that changed nothing reported done)."""
+
+    class Offline(FakeDecider):
+        name = "local"
+
+    brain, provider, backend, _ = make(
+        'click 10 10\ndone "saved"\n', decider=Offline({"risk": 0}), dry_run=False, app_response_timeout_s=0.01
+    )
+    _screen_moves_after_each_action(brain)
+    result = asyncio.run(brain.run("save the file"))
+    assert result.status == "unverified" and result.verified_p is None
+    assert "sees the screen" in result.error and "structured:" in result.error
+    assert len(provider.calls) == 1 and len(clicks(backend)) == 1
+
+
 def test_missing_step_done_probability_is_unverified():
     from freefall.decide.base import Answer
 
