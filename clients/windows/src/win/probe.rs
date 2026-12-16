@@ -225,7 +225,10 @@ pub fn title(h: HWND) -> String {
 /// bound app (and its dialogs and menus) is listed for that app.
 pub fn windows() -> Vec<(isize, WindowInfo)> {
     let scope = window_scope();
-    let raws: Vec<RawWindow> = raw_windows().into_iter().filter(|w| winlist::in_scope(w, scope)).collect();
+    let raws: Vec<RawWindow> = raw_windows()
+        .into_iter()
+        .filter(|w| winlist::in_scope(w, scope))
+        .collect();
     winlist::window_infos(&raws, &start_time)
 }
 

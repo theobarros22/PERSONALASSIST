@@ -217,10 +217,19 @@ mod tests {
         assert!(in_scope(&w(100, 7, 100, "CabinetWClass"), scope), "the chosen window");
         assert!(in_scope(&w(101, 7, 100, "#32770"), scope), "its Save As dialog");
         assert!(in_scope(&w(102, 7, 102, MENU_CLASS), scope), "a menu");
-        assert!(!in_scope(&w(200, 7, 200, "CabinetWClass"), scope), "another window of the same app");
+        assert!(
+            !in_scope(&w(200, 7, 200, "CabinetWClass"), scope),
+            "another window of the same app"
+        );
         assert!(!in_scope(&w(201, 7, 200, "#32770"), scope), "that window's dialog");
-        assert!(in_scope(&w(300, 9, 300, "Chrome_WidgetWin_1"), scope), "other apps are not this filter's job");
-        assert!(in_scope(&w(200, 7, 200, "CabinetWClass"), None), "no scope: the whole app, as before");
+        assert!(
+            in_scope(&w(300, 9, 300, "Chrome_WidgetWin_1"), scope),
+            "other apps are not this filter's job"
+        );
+        assert!(
+            in_scope(&w(200, 7, 200, "CabinetWClass"), None),
+            "no scope: the whole app, as before"
+        );
     }
 
     fn raw(hwnd: isize, pid: u32, bounds: [i32; 4]) -> RawWindow {
