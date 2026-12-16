@@ -37,7 +37,20 @@ pub fn init() -> Result<(), String> {
 /// The app instance for `--private NAME`: the process of the topmost visible
 /// window whose executable is NAME.exe.
 pub fn find_target(name: &str) -> Result<TargetBinding, String> {
-    winlist::find_target(&probe::windows(), name, &probe::image_path)
+    let windows = probe::windows();
+    let target = winlist::find_target(&windows, name, &probe::image_path)?;
+    // One window, not the whole process: Explorer and Chrome show every
+    // window from one process, and only the one in front was chosen. Its
+    // dialogs (Save As) and the app's menus stay in.
+    if let Some((top, _)) = windows.iter().find(|(_, w)| w.owner == target && w.on_screen) {
+        let root = probe::root_owner(probe::hwnd(*top));
+        probe::set_window_scope(winlist::WindowScope { pid: target.pid, root });
+        eprintln!(
+            "Private mode: only the window \"{}\" of {name} (and its dialogs) is shared.",
+            probe::title(probe::hwnd(root))
+        );
+    }
+    Ok(target)
 }
 
 /// Capture, UI Automation, input and the process probe. `target` is the

@@ -53,6 +53,30 @@ pub struct RawWindow {
     /// The window's own process image is ApplicationFrameHost.exe (read only
     /// for windows of FRAME_HOST_CLASS).
     pub frame_host: bool,
+    /// GetAncestor(GA_ROOTOWNER): the main window a dialog or popup belongs
+    /// to (the window itself when it has no owner).
+    pub root_owner: isize,
+}
+
+/// Menus: unowned top-level windows the app opens from its own window.
+pub const MENU_CLASS: &str = "#32768";
+
+/// Private mode bound to one window (`WindowScope`): the bound process's
+/// other top-level windows are left out, so they are never captured, read
+/// or sent input. Kept: windows whose root owner is the chosen window (its
+/// dialogs, Save As included, and popups) and the app's menus. Other
+/// processes' windows are untouched (they never match the binding anyway).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowScope {
+    pub pid: u32,
+    pub root: isize,
+}
+
+pub fn in_scope(w: &RawWindow, scope: Option<WindowScope>) -> bool {
+    match scope {
+        None => true,
+        Some(s) => w.pid != s.pid || w.root_owner == s.root || w.hwnd == s.root || w.class == MENU_CLASS,
+    }
 }
 
 /// The frame every Store (UWP) app is drawn in. It belongs to
@@ -179,6 +203,34 @@ pub fn find_target(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_window_scope_keeps_that_window_its_dialogs_and_menus_only() {
+        let w = |hwnd, pid, root, class: &str| RawWindow {
+            hwnd,
+            pid,
+            root_owner: root,
+            class: class.into(),
+            ..Default::default()
+        };
+        let scope = Some(WindowScope { pid: 7, root: 100 });
+        assert!(in_scope(&w(100, 7, 100, "CabinetWClass"), scope), "the chosen window");
+        assert!(in_scope(&w(101, 7, 100, "#32770"), scope), "its Save As dialog");
+        assert!(in_scope(&w(102, 7, 102, MENU_CLASS), scope), "a menu");
+        assert!(
+            !in_scope(&w(200, 7, 200, "CabinetWClass"), scope),
+            "another window of the same app"
+        );
+        assert!(!in_scope(&w(201, 7, 200, "#32770"), scope), "that window's dialog");
+        assert!(
+            in_scope(&w(300, 9, 300, "Chrome_WidgetWin_1"), scope),
+            "other apps are not this filter's job"
+        );
+        assert!(
+            in_scope(&w(200, 7, 200, "CabinetWClass"), None),
+            "no scope: the whole app, as before"
+        );
+    }
 
     fn raw(hwnd: isize, pid: u32, bounds: [i32; 4]) -> RawWindow {
         RawWindow {

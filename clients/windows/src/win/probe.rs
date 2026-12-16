@@ -12,8 +12,9 @@ use windows::Win32::System::Threading::{
     QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowLongPtrW, GetWindowRect,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    EnumChildWindows, EnumWindows, GA_ROOTOWNER, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetWindowLongPtrW,
+    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW,
+    WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -185,13 +186,50 @@ fn raw_window(h: HWND) -> RawWindow {
             iconic: IsIconic(h).as_bool(),
             tool: ex & WS_EX_TOOLWINDOW.0 != 0 && ex & WS_EX_APPWINDOW.0 == 0,
             bounds: [r.left, r.top, r.right, r.bottom],
+            root_owner: root_owner(h),
         }
     }
 }
 
-/// Visible top-level windows with their app instance, topmost first.
+static SCOPE: std::sync::Mutex<Option<winlist::WindowScope>> = std::sync::Mutex::new(None);
+
+/// Bind Private mode to one window of the target (and that window's dialogs
+/// and menus) for the rest of this process. Set once, before the session.
+pub fn set_window_scope(scope: winlist::WindowScope) {
+    if let Ok(mut s) = SCOPE.lock() {
+        *s = Some(scope);
+    }
+}
+
+fn window_scope() -> Option<winlist::WindowScope> {
+    SCOPE.lock().ok().and_then(|s| *s)
+}
+
+/// The main window `h` belongs to (itself when it has no owner).
+pub fn root_owner(h: HWND) -> isize {
+    // SAFETY: a read-only query; a stale handle yields null.
+    let r = unsafe { GetAncestor(h, GA_ROOTOWNER) };
+    if r.0.is_null() { h.0 as isize } else { r.0 as isize }
+}
+
+/// The window's title, for telling the user which window is shared.
+pub fn title(h: HWND) -> String {
+    let mut buf = [0u16; 256];
+    // SAFETY: buf is a valid out buffer; a stale handle yields 0 characters.
+    let n = unsafe { GetWindowTextW(h, &mut buf) };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
+/// Visible top-level windows with their app instance, topmost first. With a
+/// window scope (Private mode on Windows), only the chosen window of the
+/// bound app (and its dialogs and menus) is listed for that app.
 pub fn windows() -> Vec<(isize, WindowInfo)> {
-    winlist::window_infos(&raw_windows(), &start_time)
+    let scope = window_scope();
+    let raws: Vec<RawWindow> = raw_windows()
+        .into_iter()
+        .filter(|w| winlist::in_scope(w, scope))
+        .collect();
+    winlist::window_infos(&raws, &start_time)
 }
 
 /// The real process probe for the frame guard.
