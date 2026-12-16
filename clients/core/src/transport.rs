@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Freefall contributors
+// SPDX-License-Identifier: MIT
+
 //! The WebSocket to the brain, and an in-memory pair for tests.
 //!
 //! The skeleton speaks plain `ws://` to a brain on this machine only
@@ -7,8 +10,10 @@
 use std::io::ErrorKind;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use tungstenite::client::IntoClientRequest;
+use tungstenite::http::header::{AUTHORIZATION, HeaderValue};
 use tungstenite::{Message, WebSocket};
 
 use crate::protocol::SESSION_PATH;
@@ -42,6 +47,13 @@ pub fn loopback_addr(url: &str) -> Result<SocketAddr, String> {
     if authority.contains('@') {
         return Err("no credentials in the brain URL".into());
     }
+    // The tray probes IPv4, and the authenticated brain binds only there.
+    if let Some(port) = authority.strip_prefix("localhost:") {
+        return Ok(SocketAddr::from((
+            [127, 0, 0, 1],
+            port.parse::<u16>().map_err(|_| "bad brain port")?,
+        )));
+    }
     let addrs: Vec<SocketAddr> = authority
         .to_socket_addrs()
         .map_err(|e| format!("bad brain address: {e}"))?
@@ -60,10 +72,42 @@ pub struct WsTransport {
 impl WsTransport {
     pub fn connect(url: &str, timeout: Duration) -> Result<Self, String> {
         let addr = loopback_addr(url)?;
-        let stream = TcpStream::connect_timeout(&addr, timeout).map_err(|e| format!("cannot reach the brain: {e}"))?;
+        if addr.ip() != std::net::Ipv4Addr::LOCALHOST {
+            return Err("session credentials require 127.0.0.1".into());
+        }
+        // The tray can submit a recording while Python is starting. The brain
+        // publishes its token before listening, so read it after TCP connects.
+        // Retry only refused TCP connections, never a handshake or a request.
+        let start = Instant::now();
+        let stream = loop {
+            let remaining = timeout.saturating_sub(start.elapsed());
+            if remaining.is_zero() {
+                return Err("cannot reach the brain: timed out".into());
+            }
+            match TcpStream::connect_timeout(&addr, remaining) {
+                Ok(stream) => break stream,
+                Err(e) if e.kind() == ErrorKind::ConnectionRefused => {
+                    std::thread::sleep(Duration::from_millis(50).min(timeout.saturating_sub(start.elapsed())));
+                }
+                Err(e) => return Err(format!("cannot reach the brain: {e}")),
+            }
+        };
+        let home = std::env::home_dir().ok_or("cannot locate the user home directory")?;
+        let token_path = home.join(".freefall").join(format!("session-{}.token", addr.port()));
+        let token = std::fs::read_to_string(token_path)
+            .map_err(|_| "cannot read the brain session token; start the local brain first")?;
+        let token = token.trim();
+        if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("invalid brain session token file".into());
+        }
+        let mut request = url.into_client_request().map_err(|_| "invalid brain request")?;
+        let mut authorization =
+            HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| "invalid brain session token")?;
+        authorization.set_sensitive(true);
+        request.headers_mut().insert(AUTHORIZATION, authorization);
         stream.set_nodelay(true).ok();
         stream.set_read_timeout(Some(timeout)).map_err(|e| e.to_string())?;
-        let (ws, _resp) = tungstenite::client::client(url, stream).map_err(|e| format!("handshake failed: {e}"))?;
+        let (ws, _resp) = tungstenite::client::client(request, stream).map_err(|e| format!("handshake failed: {e}"))?;
         Ok(WsTransport { ws })
     }
 }
@@ -133,7 +177,8 @@ mod tests {
 
     #[test]
     fn only_loopback_brains() {
-        assert!(loopback_addr("ws://127.0.0.1:8765/v1/session").is_ok());
+        let local = loopback_addr("ws://127.0.0.1:8765/v1/session").unwrap();
+        assert_eq!(loopback_addr("ws://localhost:8765/v1/session").unwrap(), local);
         assert!(loopback_addr("ws://[::1]:8765/v1/session").is_ok());
         assert!(loopback_addr("ws://10.0.0.2:8765/v1/session").is_err());
         assert!(loopback_addr("ws://8.8.8.8:80/v1/session").is_err());
