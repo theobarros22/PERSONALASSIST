@@ -103,8 +103,17 @@ def test_scroll_directions_and_wheel_units(backend):
     assert inputs[0].mi.dwFlags & W.MOUSEEVENTF_MOVE
     wheels = [i for i in inputs if i.mi.dwFlags in {W.MOUSEEVENTF_WHEEL, W.MOUSEEVENTF_HWHEEL}]
     assert [i.mi.dwFlags for i in wheels] == [W.MOUSEEVENTF_WHEEL, W.MOUSEEVENTF_HWHEEL]
-    assert signed32(wheels[0].mi.mouseData) == -360  # 3 lines down
-    assert signed32(wheels[1].mi.mouseData) == 240  # 2 lines right
+    # 3 lines of 40 px = 120 px = one notch down; 2 lines = 80 px rounds to
+    # one notch right. One notch is 120 px, as in the Windows client.
+    assert signed32(wheels[0].mi.mouseData) == -120
+    assert signed32(wheels[1].mi.mouseData) == 120
+
+
+def test_wheel_notches_match_the_windows_client():
+    from freefall.act.windows import wheel_notches
+
+    # lines of 40 px -> nearest 120 px notch, at least one (plan::scroll_notches)
+    assert [wheel_notches(n) for n in (0, 1, -1, 2, 3, 4, 5, -9, 30)] == [0, 1, -1, 1, 1, 1, 2, -3, 10]
 
 
 def test_key_events_use_virtual_keys_scan_codes_and_tags(backend):
