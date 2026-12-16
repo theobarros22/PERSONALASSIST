@@ -42,6 +42,7 @@ from freefall.instant import Intent
         ("aperte espaço", "press space"),
         ('digite "oi, tudo bem?"', 'type "oi, tudo bem?"'),
         ("digite olá mundo", "type olá mundo"),
+        ('escreva "olá"', 'type "olá"'),
         ("abra o Chrome", "open Chrome"),
         ("abrir o Bloco de Notas", "open Bloco de Notas"),
         ("abra a pasta Downloads", "open Downloads"),
@@ -117,6 +118,13 @@ def test_shortcuts_in_a_browser_only_like_english(text, english):
         "digite",
         "por favor",
         "de novo",  # no scroll yet
+        "digite minha senha",
+        "digite o endereço da empresa",
+        "digite obrigado à Ana",
+        "escreva código python",  # compose, not type
+        "abra isso",
+        "abra a aba",
+        "abra janela",
     ],
 )
 def test_portuguese_tasks_go_to_the_model(text):
@@ -149,6 +157,7 @@ def test_padded_portuguese_falls_through_promptly():
         "Abre el navegador",
         "abra los ajustes",
         "abrir mis documentos",
+        "abre Safari y busca gatos",
     ],
 )
 def test_spanish_open_is_not_read_as_portuguese(text):
