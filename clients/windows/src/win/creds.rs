@@ -26,20 +26,22 @@ fn target(env: &str) -> HSTRING {
 
 /// The saved key for `env` (OPENAI_API_KEY, ...), None when none is saved.
 pub fn read(env: &str) -> Result<Option<String>, String> {
-    let mut cred: *mut CREDENTIALW = std::ptr::null_mut();
-    // SAFETY: CredReadW fills `cred` on success; we copy the blob out and
+    // No null placeholder: CredReadW writes the pointer, and it is only read
+    // after the call succeeded, then checked again with `as_ref`.
+    let mut out = std::mem::MaybeUninit::<*mut CREDENTIALW>::uninit();
+    // SAFETY: CredReadW fills `out` on success; we copy the blob out and
     // free it with CredFree exactly once.
     unsafe {
-        if let Err(e) = CredReadW(&target(env), CRED_TYPE_GENERIC, None, &mut cred) {
+        if let Err(e) = CredReadW(&target(env), CRED_TYPE_GENERIC, None, out.as_mut_ptr()) {
             if e.code() == ERROR_NOT_FOUND.to_hresult() {
                 return Ok(None);
             }
             return Err(format!("Credential Manager: {e}"));
         }
-        if cred.is_null() {
+        let cred = out.assume_init();
+        let Some(c) = cred.as_ref() else {
             return Err("Credential Manager returned no credential".into());
-        }
-        let c = &*cred;
+        };
         // A credential saved with no secret has a null blob: from_raw_parts
         // needs a non-null pointer even for zero bytes.
         let bytes = if c.CredentialBlob.is_null() || c.CredentialBlobSize == 0 {
