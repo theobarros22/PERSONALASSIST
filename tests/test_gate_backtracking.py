@@ -129,4 +129,7 @@ def test_every_deny_pattern_stays_linear_on_adversarial_repeats():
 
 
 if __name__ == "__main__":
+    # The parent reads UTF-8; a Windows pipe defaults to the ANSI code page
+    # (cp1252), which cannot print some units and would end the sweep early.
+    sys.stdout.reconfigure(encoding="utf-8")
     _sweep(lambda line: print(line, flush=True))
