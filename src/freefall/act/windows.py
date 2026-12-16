@@ -11,7 +11,7 @@ import time
 from ctypes import wintypes
 
 from .._win32 import OUR_TAG, ensure_dpi_aware
-from .events import OSEvent
+from .events import SCROLL_PX_PER_LINE, OSEvent
 
 INPUT_MOUSE = 0
 INPUT_KEYBOARD = 1
@@ -33,6 +33,17 @@ KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_UNICODE = 0x0004
 
 WHEEL_DELTA = 120
+
+
+def wheel_notches(lines: int) -> int:
+    """Wheel notches for `lines` scroll lines of SCROLL_PX_PER_LINE pixels.
+    One Windows notch (WHEEL_DELTA) scrolls 3 lines by default, 120 px of the
+    screenshot, as in the Windows client (clients/core plan::scroll_notches):
+    the nearest whole notch, at least one, sign kept."""
+    px = abs(lines) * SCROLL_PX_PER_LINE
+    n = max(1, px // WHEEL_DELTA + (px % WHEEL_DELTA >= WHEEL_DELTA // 2)) if lines else 0
+    return -n if lines < 0 else n
+
 
 SM_XVIRTUALSCREEN = 76
 SM_YVIRTUALSCREEN = 77
@@ -242,9 +253,9 @@ class WindowsBackend:
                 # = down (Windows wheel negative = down), horizontal positive =
                 # left (Windows HWHEEL positive = right).
                 if e.dy:
-                    inputs.append(_mouse_input(MOUSEEVENTF_WHEEL, data=e.dy * WHEEL_DELTA))
+                    inputs.append(_mouse_input(MOUSEEVENTF_WHEEL, data=wheel_notches(e.dy) * WHEEL_DELTA))
                 if e.dx:
-                    inputs.append(_mouse_input(MOUSEEVENTF_HWHEEL, data=-e.dx * WHEEL_DELTA))
+                    inputs.append(_mouse_input(MOUSEEVENTF_HWHEEL, data=-wheel_notches(e.dx) * WHEEL_DELTA))
             self._dispatch(inputs)
             return
         if e.kind in {"key_down", "key_up"}:
