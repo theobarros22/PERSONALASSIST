@@ -79,6 +79,7 @@ jobs:
       # Tests that cannot pass on Windows yet are skipped one by one in tests/conftest.py.
       - name: Tests (Windows)
         if: runner.os == 'Windows'
+        shell: bash
         run: |
           python -m pip install --disable-pip-version-check -e ".[dev]"
           python -m pytest -p no:cacheprovider
@@ -106,8 +107,10 @@ jobs:
           python-version: "3.12"
       - name: Rust toolchain (pinned)
         run: |
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy --no-self-update
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy --component rustfmt --no-self-update
           rustup target add x86_64-pc-windows-msvc --toolchain "$RUST_TOOLCHAIN"
+      - name: Format check (Rust)
+        run: rustup run "$RUST_TOOLCHAIN" cargo fmt --manifest-path clients/Cargo.toml --all --check
       - name: Clippy (warnings are errors) and every client test, end to end with the real brain
         if: runner.os != 'Windows'
         run: make ci-rust
