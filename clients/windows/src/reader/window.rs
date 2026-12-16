@@ -468,9 +468,13 @@ impl App {
     }
 
     fn command(&mut self, id: i32, code: u32) {
-        match (id, code) {
-            (ID_PLAY, BN_CLICKED) => self.play(),
-            (ID_PAUSE, BN_CLICKED) => {
+        // Guards, not constant patterns: imported constants in patterns read
+        // as new bindings to some scanners (CodeQL), which they are not.
+        let clicked = code == BN_CLICKED;
+        let selchange = code == CBN_SELCHANGE;
+        match id {
+            ID_PLAY if clicked => self.play(),
+            ID_PAUSE if clicked => {
                 self.player.toggle_pause();
                 match self.player.state() {
                     State::Paused => self.announce("Pausado. Continuar retoma desta frase."),
@@ -478,14 +482,14 @@ impl App {
                     _ => {}
                 }
             }
-            (ID_REPEAT, BN_CLICKED) => {
+            ID_REPEAT if clicked => {
                 self.player.repeat();
                 self.announce("Repetindo a frase.");
             }
-            (ID_NEXT, BN_CLICKED) => self.player.next(),
-            (ID_STOP, BN_CLICKED) => self.stop(),
-            (x, _) if x == IDCANCEL.0 => self.stop(),
-            (ID_TEXT, EN_CHANGE) => {
+            ID_NEXT if clicked => self.player.next(),
+            ID_STOP if clicked => self.stop(),
+            x if x == IDCANCEL.0 => self.stop(),
+            ID_TEXT if code == EN_CHANGE => {
                 if !self.player.state().active() && self.doc.is_some() {
                     self.doc = None;
                     self.player = Player::new(0);
@@ -493,14 +497,14 @@ impl App {
                     self.announce("Texto alterado. Ouvir lê o novo texto desde o início.");
                 }
             }
-            (ID_TEXT, EN_MAXTEXT) => self.announce(
+            ID_TEXT if code == EN_MAXTEXT => self.announce(
                 "O texto colado passou do tamanho máximo do campo e não entrou inteiro. Cole uma parte menor.",
             ),
-            (ID_LANG, CBN_SELCHANGE) => {
+            ID_LANG if selchange => {
                 self.fill_voices();
                 self.player.settings_changed();
             }
-            (ID_VOICE, CBN_SELCHANGE) | (ID_RATE, CBN_SELCHANGE) => self.player.settings_changed(),
+            ID_VOICE | ID_RATE if selchange => self.player.settings_changed(),
             _ => return,
         }
         self.pump();
