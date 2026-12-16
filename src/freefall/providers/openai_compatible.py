@@ -40,6 +40,11 @@ def build_payload(model: str, messages: list[Message], images: Sequence[Frame], 
     }
 
 
+# Hosted OpenAI-compatible services that always need a key: a clear error
+# before any request instead of an HTTP 401 from the service.
+KEYED = {"nvidia": ("NVIDIA", "NVIDIA_API_KEY")}
+
+
 class OpenAICompatibleProvider:
     supports_images = True
     supports_audio_in = False
@@ -93,6 +98,9 @@ class OpenAICompatibleProvider:
     ) -> AsyncIterator[str]:
         if not self.base_url:
             raise ProviderError(f"no base URL for {self.vendor}")
+        if self.vendor in KEYED and not self._key:
+            name, env = KEYED[self.vendor]
+            raise ProviderError(f"no {name} API key (set {env})")
         self.timing = StreamTiming()
         async for ev in sse_json(
             f"{self.base_url}/chat/completions",

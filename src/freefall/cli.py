@@ -22,6 +22,7 @@ DEFAULT_PING_MODELS = {
     "gemini": "gemini:gemini-3.1-flash-lite",
     "openrouter": "openrouter:google/gemini-3.1-flash-lite",
     "deepseek": "deepseek:deepseek-flash",
+    "nvidia": "nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b",
 }
 
 
@@ -273,6 +274,7 @@ KEY_ENV_FOR = {
     "gemini": "GEMINI_API_KEY",
     "openrouter": "OPENROUTER_API_KEY",
     "deepseek": "DEEPSEEK_API_KEY",
+    "nvidia": "NVIDIA_API_KEY",
     "vercel": "AI_GATEWAY_API_KEY",
 }
 
@@ -632,6 +634,7 @@ def cmd_doctor(args) -> int:
         "gemini",
         "openrouter",
         "deepseek",
+        "nvidia",
         "vercel",
         "openai-compatible",
         "typesafe",

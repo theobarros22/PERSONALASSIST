@@ -31,8 +31,8 @@ impl Provider {
     }
 }
 
-/// Same order and models as the macOS app.
-pub const PROVIDERS: [Provider; 8] = [
+/// Same order and models as the macOS app, plus NVIDIA (Windows only).
+pub const PROVIDERS: [Provider; 9] = [
     Provider {
         name: "OpenAI",
         vendor: "openai",
@@ -67,6 +67,15 @@ pub const PROVIDERS: [Provider; 8] = [
         key_env: Some("DEEPSEEK_API_KEY"),
         default_model: "deepseek-flash",
         key_hint: "platform.deepseek.com/api_keys",
+    },
+    // Windows only (not in the macOS table yet): the NVIDIA API Catalog,
+    // OpenAI-compatible, with a vision model that writes command lines.
+    Provider {
+        name: "NVIDIA",
+        vendor: "nvidia",
+        key_env: Some("NVIDIA_API_KEY"),
+        default_model: "nvidia/nemotron-3.5-super-vl-120b-a12b",
+        key_hint: "build.nvidia.com (API key starts with nvapi-)",
     },
     Provider {
         name: "Local",
@@ -242,7 +251,15 @@ mod tests {
             ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"]
         );
         assert_eq!(brain_key_envs(find("local").unwrap()), ["OPENAI_API_KEY"]);
-        assert_eq!(key_envs().count(), 5);
+        assert_eq!(key_envs().count(), 6);
+        assert_eq!(
+            brain_key_envs(find("nvidia").unwrap()),
+            ["NVIDIA_API_KEY", "OPENAI_API_KEY"]
+        );
+        assert_eq!(
+            find("NVIDIA").unwrap().spec(),
+            "nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b"
+        );
     }
 
     #[test]

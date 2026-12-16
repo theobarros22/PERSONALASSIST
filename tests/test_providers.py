@@ -137,6 +137,23 @@ def test_deepseek_stream(mock, monkeypatch):
     assert (p.timing.input_tokens, p.timing.output_tokens) == (7, 2)
 
 
+def test_nvidia_api_catalog_is_openai_compatible_with_its_own_key(mock, monkeypatch):
+    seen = mock(lambda r: sse([{"choices": [{"delta": {"content": "click 3 4\n"}}]}]))
+    monkeypatch.setenv("OPENAI_COMPATIBLE_API_KEY", "not-this-one")
+    p = get_provider("nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b", cfg_with(monkeypatch, NVIDIA_API_KEY="nv"))
+    assert p.name == "nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b"
+    assert collect(p) == ["click 3 4\n"]
+    assert str(seen[0].url) == "https://integrate.api.nvidia.com/v1/chat/completions"
+    assert seen[0].headers["authorization"] == "Bearer nv"
+    body = json.loads(seen[0].content)
+    assert body["model"] == "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    assert body["messages"][-1]["content"][0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+    monkeypatch.delenv("NVIDIA_API_KEY")
+    with pytest.raises(ProviderError, match="NVIDIA_API_KEY"):
+        collect(get_provider("nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b", Config()))
+    assert len(seen) == 1
+
+
 def test_deepseek_needs_its_key(mock, monkeypatch):
     seen = mock(lambda r: sse([]))
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
