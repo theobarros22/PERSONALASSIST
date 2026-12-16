@@ -197,6 +197,10 @@ _PT_TASKY = re.compile(
 )
 _PT_ARTICLE = re.compile(r"^(?:um|uma|uns|umas|este|esta|esse|essa|aquele|aquela|novo|nova)\b", re.I)
 _PT_OPEN = re.compile(r"^(?:abr(?:a|e|ir))\s+(.+)$", re.I | re.S)
+# "abre"/"abra"/"abrir" are Spanish too. An object that starts with a word
+# Portuguese does not have ("abre una pestaña nueva", "abre la carpeta") is
+# not a Portuguese command: leave it to the other grammars and the model.
+_ES_OBJECT = re.compile(r"^(?:el|la|los|las|una|unos|unas|mi|mis)\b", re.I)
 _PT_OPEN_PREFIX = re.compile(
     r"^(?:(?:o|a|os|as|meu|minha|meus|minhas)\s+)?(?:(?:aplicativo|app|programa|pasta)\s+)?", re.I
 )
@@ -320,6 +324,8 @@ def _from_portuguese(request: str):
         return "press " + chord
     if m := _PT_OPEN.match(s.rstrip(" .!")):
         rest = m[1].strip()
+        if _ES_OBJECT.match(rest):
+            return request
         if _quoted(rest) is not None or not any(c.isspace() for c in rest):
             return "open " + rest  # a quoted name or one word: a link or an app
         name = _PT_OPEN_PREFIX.sub("", rest, count=1).strip()
