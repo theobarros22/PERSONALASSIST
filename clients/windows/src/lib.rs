@@ -29,6 +29,7 @@ pub mod consent_ui;
 pub mod frame;
 pub mod hooks;
 pub mod keys;
+pub mod providers;
 pub mod tray;
 pub mod uia;
 pub mod winlist;
@@ -60,6 +61,22 @@ pub fn disclosure(a: &Args) -> String {
 /// Windows backends (Windows only).
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(cmd) = providers::parse_key_command(&args) {
+        return match cmd.and_then(run_key_command) {
+            Ok(text) => {
+                println!("{text}");
+                0
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                if std::env::var_os(tray::KEY_PROMPT_FROM_TRAY).is_some() {
+                    eprintln!("Press Enter to close.");
+                    let _ = std::io::stdin().read_line(&mut String::new());
+                }
+                1
+            }
+        };
+    }
     if let Some(t) = tray::parse_tray_args(&args) {
         return match t {
             Ok(t) => runner::exit_code(run_tray(t)),
@@ -101,6 +118,7 @@ fn real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
         user_events: Box::new(move || monitor.drain()),
         microphone: Some(Box::new(win::mic::record_request)),
         consent: Some(Box::new(consent_ui::OverlayConsent::new(screen))),
+        marks: Some(Box::new(win::overlay::WinMarks)),
     };
     let result = runner::run_with_output(CLIENT_NAME, a, backends, hooks, output);
     win::overlay::linger();
@@ -117,6 +135,17 @@ fn run_tray(t: tray::TrayArgs) -> Result<(), String> {
     win::tray::run(t)
 }
 
+/// `--set-key`, `--delete-key`, `--keys`: Credential Manager (Windows only).
+#[cfg(windows)]
+fn run_key_command(cmd: providers::KeyCommand) -> Result<String, String> {
+    win::creds::run(cmd)
+}
+
+#[cfg(not(windows))]
+fn run_key_command(_: providers::KeyCommand) -> Result<String, String> {
+    Err("API keys are kept in Windows Credential Manager: run this on Windows".into())
+}
+
 #[cfg(not(windows))]
 fn run_tray(_: tray::TrayArgs) -> Result<(), String> {
     Err("the tray runs on Windows only".into())
@@ -129,6 +158,7 @@ fn real(_: &Args, _: impl FnMut(String)) -> Result<(), String> {
         user_events: Box::new(Vec::new),
         microphone: None,
         consent: None,
+        marks: None,
     };
     Err("the real Windows backends run on Windows only; use --fake here".into())
 }

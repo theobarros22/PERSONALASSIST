@@ -899,3 +899,59 @@ fn drive_needs_the_users_yes_before_the_session_starts() {
     assert!(!c.ask_drive_consent(), "only a drive session asks");
     assert!(asked.borrow().is_empty());
 }
+
+struct Recorded(std::rc::Rc<std::cell::RefCell<Vec<freefall_client_core::plan::ScreenMark>>>);
+
+impl freefall_client_core::backend::MarkLayer for Recorded {
+    fn show(&mut self, mark: freefall_client_core::plan::ScreenMark) -> Result<(), String> {
+        self.0.borrow_mut().push(mark);
+        Ok(())
+    }
+}
+
+#[test]
+fn guide_mode_draws_the_v1_marks_on_the_overlay_and_posts_nothing() {
+    use freefall_client_core::plan::ScreenMark;
+    let (mut c, mut brain, h) = session(Mode::Guide, false);
+    assert!(c.capture_once().unwrap());
+    while !brain.idle() {}
+    let marks = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    c.set_marks(Box::new(Recorded(marks.clone())));
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "c1", "line": "circle 100 100 20", "frame_seq": 1, "mode": "guide"},
+            {"cmd_id": "c2", "line": "arrow 10 10 200 150", "frame_seq": 1, "mode": "guide"},
+            {"cmd_id": "c3", "line": "highlight 50 60 100 40", "frame_seq": 1, "mode": "guide"},
+            {"cmd_id": "c4", "line": "clear", "frame_seq": 1, "mode": "guide"},
+            {"cmd_id": "c5", "line": "circle 100000 10 5", "frame_seq": 1, "mode": "guide"},
+        ]),
+    );
+    for res in &r[..4] {
+        assert_eq!(res["ok"], json!(true), "{res}");
+        assert_eq!(res["observed"]["via"], json!("overlay"), "{res}");
+    }
+    assert_eq!(r[4]["ok"], json!(false), "a mark outside the frame is refused");
+    let drawn = marks.borrow();
+    assert_eq!(drawn.len(), 4);
+    assert!(matches!(drawn[0], ScreenMark::Circle { r, .. } if r > 0.0));
+    assert!(matches!(drawn[1], ScreenMark::Arrow { .. }));
+    assert!(matches!(drawn[2], ScreenMark::Rect { .. }));
+    assert_eq!(drawn[3], ScreenMark::Clear);
+    assert!(h.posted.borrow().is_empty(), "drawing posts no input");
+}
+
+#[test]
+fn without_an_overlay_the_marks_are_acknowledged_as_no_input() {
+    let (mut c, mut brain, h) = session(Mode::Guide, false);
+    assert!(c.capture_once().unwrap());
+    while !brain.idle() {}
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c1", "line": "circle 100 100 20", "frame_seq": 1, "mode": "guide"}]),
+    );
+    assert_eq!(r[0]["observed"]["via"], json!("noop"), "{}", r[0]);
+    assert!(h.posted.borrow().is_empty());
+}

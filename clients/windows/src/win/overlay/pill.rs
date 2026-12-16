@@ -1670,8 +1670,10 @@ fn run(rx: mpsc::Receiver<Event>) -> Result<(), String> {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
+            // Freefall: the brain's marks (super::marks) animate like the pill.
+            let marking = !super::marks::current(Instant::now()).is_empty();
             // animating: one frame per display refresh; idle: wake for events
-            let wait = if st.busy() {
+            let wait = if st.busy() || marking {
                 let _ = windows::Win32::Graphics::Dwm::DwmFlush();
                 0
             } else {
@@ -1701,7 +1703,7 @@ fn run(rx: mpsc::Receiver<Event>) -> Result<(), String> {
                     let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), vs.x, vs.y, vs.w, vs.h, SWP_NOACTIVATE);
                 }
             }
-            if !st.busy() && !visible {
+            if !st.busy() && !marking && !visible {
                 continue;
             }
             let now = Instant::now();
@@ -1735,6 +1737,7 @@ fn run(rx: mpsc::Receiver<Event>) -> Result<(), String> {
             } else {
                 vec![]
             };
+            paint_marks(&mut p, now);
             // the card takes clicks on its own pixels (transparent pixels still pass through); otherwise click-through
             let want = !hits.is_empty();
             *HITS.lock().unwrap() = hits;
@@ -1747,7 +1750,7 @@ fn run(rx: mpsc::Receiver<Event>) -> Result<(), String> {
             let cur = p.bb;
             let dirty = BBox::union(prev, cur);
             prev = cur;
-            if !visible && st.busy() {
+            if !visible && (st.busy() || marking) {
                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                 let _ = SetWindowPos(
                     hwnd,
@@ -1795,7 +1798,7 @@ fn run(rx: mpsc::Receiver<Event>) -> Result<(), String> {
                     let _ = UpdateLayeredWindowIndirect(hwnd, &info);
                 }
             }
-            if visible && !st.busy() {
+            if visible && !st.busy() && !marking {
                 let _ = ShowWindow(hwnd, SW_HIDE);
                 visible = false;
             }
@@ -1811,6 +1814,45 @@ fn run(rx: mpsc::Receiver<Event>) -> Result<(), String> {
                 );
                 last_top = Instant::now();
             }
+        }
+    }
+}
+
+/// Freefall: the brain's v1 marks (super::marks), drawn under nothing and
+/// over everything else on the overlay, in the accent blue with a white
+/// halo so they read on light and dark windows.
+fn paint_marks(p: &mut Paint, now: Instant) {
+    use freefall_client_core::plan::ScreenMark;
+    const BLUE: u32 = 0x0A84FF;
+    const WIDTH: f64 = 4.0;
+    const HALO: f64 = 3.0;
+    for (mark, a) in super::marks::current(now) {
+        match mark {
+            ScreenMark::Circle { cx, cy, r } => {
+                p.ring(cx, cy, r, WIDTH + HALO, 0xFFFFFF, 0.85 * a);
+                p.ring(cx, cy, r, WIDTH, BLUE, a);
+            }
+            ScreenMark::Rect { x, y, w, h } => {
+                p.round_rect(x, y, w, h, 6.0, BLUE, 0.12 * a);
+                let pts = [(x, y), (x + w, y), (x + w, y + h), (x, y + h), (x, y)];
+                p.stroke(&pts, WIDTH + HALO, 0xFFFFFF, 0.85 * a);
+                p.stroke(&pts, WIDTH, BLUE, a);
+            }
+            ScreenMark::Arrow { x1, y1, x2, y2 } => {
+                let (dx, dy) = (x2 - x1, y2 - y1);
+                let len = (dx * dx + dy * dy).sqrt().max(1.0);
+                let (ux, uy) = (dx / len, dy / len);
+                let head = 18.0_f64.min(len * 0.5);
+                // two barbs at +-28 degrees back from the tip
+                let (c, s) = (28f64.to_radians().cos(), 28f64.to_radians().sin());
+                let b1 = (x2 - head * (ux * c - uy * s), y2 - head * (uy * c + ux * s));
+                let b2 = (x2 - head * (ux * c + uy * s), y2 - head * (uy * c - ux * s));
+                for (width, rgb, alpha) in [(WIDTH + HALO, 0xFFFFFF, 0.85 * a), (WIDTH, BLUE, a)] {
+                    p.stroke(&[(x1, y1), (x2, y2)], width, rgb, alpha);
+                    p.stroke(&[b1, (x2, y2), b2], width, rgb, alpha);
+                }
+            }
+            ScreenMark::Clear => {}
         }
     }
 }
