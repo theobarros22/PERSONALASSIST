@@ -192,11 +192,14 @@ _PT_POLITE = re.compile(
 # retry at every space of a long padded request.
 _PT_PLEASE_SUFFIX = re.compile(r"[,\s]por\s+favor[.!]*$", re.I)
 _PT_TASKY = re.compile(
-    r"\b(?:e|ent[aã]o|depois|em|no|na|nos|nas|num|numa|para|pra|pro|com|sobre|at[eé]|que|se|antes|ap[oó]s|quando|onde)\b"
+    r"\b(?:e|ent[aã]o|depois|em|no|na|nos|nas|num|numa|para|pra|pro|com|sobre|at[eé]|que|se|antes|ap[oó]s|quando|onde|aos?|às?|y)\b"
     r"|[,;:!?]",
     re.I,
 )
-_PT_ARTICLE = re.compile(r"^(?:um|uma|uns|umas|este|esta|esse|essa|aquele|aquela|novo|nova)\b", re.I)
+_PT_ARTICLE = re.compile(
+    r"^(?:os?|as?|uma?|uns|umas|meus?|minhas?|est[ea]|ess[ea]|aquel[ea]|isto|isso|aquilo|el[ea]s?|nov[oa])\b", re.I
+)
+_PT_NOT_A_NAME = {"aba", "janela"}  # as "tab" and "window" in English
 _PT_OPEN = re.compile(r"^(?:abr(?:a|e|ir))\s+(.+)$", re.I | re.S)
 # "abre"/"abra"/"abrir" are Spanish too. An object that starts with a word
 # Portuguese does not have ("abre una pestaña nueva", "abre la carpeta") is
@@ -205,7 +208,7 @@ _ES_OBJECT = re.compile(r"^(?:el|la|los|las|una|unos|unas|mi|mis)\b", re.I)
 _PT_OPEN_PREFIX = re.compile(
     r"^(?:(?:o|a|os|as|meu|minha|meus|minhas)\s+)?(?:(?:aplicativo|app|programa|pasta)\s+)?", re.I
 )
-_PT_TYPE = re.compile(r"^(?:digit(?:e|a|ar)|escrev(?:a|e|er))\s+(.+)$", re.I | re.S)
+_PT_TYPE = re.compile(r"^(?:digit(?:e|a|ar)|(escrev(?:a|e|er)))\s+(.+)$", re.I | re.S)
 _PT_PRESS = re.compile(
     r"^(?:pression(?:e|a|ar)|apert(?:e|a|ar)|tecl(?:e|a|ar))\s+(?:(?:a|as)\s+)?(?:teclas?\s+)?(.+)$", re.I | re.S
 )
@@ -216,7 +219,7 @@ _PT_KEYS = (
     (re.compile(r"\bseta\s+(?:para\s+(?:a\s+)?|pra\s+)?direita\b", re.I), "right"),
     (re.compile(r"\bespa[cç]o\b", re.I), "space"),
 )
-_PT_DOWN_UP = re.compile(r"^(?:(desc(?:e|a|er)|des[cç]a)|(sob?e|suba|subir))\b", re.I)
+_PT_DOWN_UP = re.compile(r"^(?:(desc(?:e|a|er)|des[cç]a)|(sobe|suba|subir))\b", re.I)
 _PT_PAGES = r"(meia|uma|duas|tr[eê]s|quatro|cinco|\d{1,2})\s+p[aá]ginas?"
 _PT_SCROLL = re.compile(
     r"^(?:rol(?:e|a|ar)|desliz(?:e|a|ar))(?:\s+a\s+(?:tela|p[aá]gina))?\s+(?:para|pra)\s+(baixo|cima)"
@@ -314,8 +317,9 @@ def _from_portuguese(request: str):
     if _SHORTCUT.match(low.lstrip("¡¿").strip()):
         return low
     if m := _PT_TYPE.match(s):
-        body = m[1].strip()
-        if _quoted(body) is None and (_PT_ARTICLE.match(body) or _PT_TASKY.search(body)):
+        body = m[2].strip()
+        # "escreva" also asks to compose ("escreva um poema"): literal only when quoted.
+        if _quoted(body) is None and (m[1] or _PT_ARTICLE.match(body) or _PT_TASKY.search(body)):
             return _NOT_INSTANT
         return "type " + body
     if m := _PT_PRESS.match(s.rstrip(" .!")):
@@ -327,10 +331,14 @@ def _from_portuguese(request: str):
         rest = m[1].strip()
         if _ES_OBJECT.match(rest):
             return request
-        if _quoted(rest) is not None or not any(c.isspace() for c in rest):
-            return "open " + rest  # a quoted name or one word: a link or an app
+        if _quoted(rest) is not None:
+            return "open " + rest
+        if not any(c.isspace() for c in rest):  # one word: a link or an app
+            if _PT_ARTICLE.fullmatch(rest) or rest.lower() in _PT_NOT_A_NAME:
+                return _NOT_INSTANT
+            return "open " + rest
         name = _PT_OPEN_PREFIX.sub("", rest, count=1).strip()
-        if not name or _PT_ARTICLE.match(name) or _PT_TASKY.search(name):
+        if not name or name.lower() in _PT_NOT_A_NAME or _PT_ARTICLE.match(name) or _PT_TASKY.search(name):
             return _NOT_INSTANT
         return "open " + name
     low = _PT_DOWN_UP.sub(lambda m: "rolar para " + ("baixo" if m[1] else "cima"), low, count=1)
