@@ -120,6 +120,11 @@ def sends_keys(cmd: Command) -> bool:
     return cmd.verb == "hold" and cmd.args.get("key") != "mouse"
 
 
+# Deciders that answer without looking at the screen (decide/local.py): their
+# step_done is a fixed guess, never a verdict.
+GUESSING_BACKENDS = frozenset({"local", "heuristic", "none"})
+
+
 @dataclass
 class BrainConfig:
     max_turns: int = 6
@@ -1984,6 +1989,13 @@ class Brain:
         )
         if not answers or answers[0].probability is None:
             return None
+        if answers[0].backend in GUESSING_BACKENDS:
+            # The offline checker never looks at the screen: its 0.5 is a
+            # guess, not a verdict, so a done it "confirms" stays unverified
+            # (Windows test 2026-12-16: tasks that did nothing reported done).
+            self.print(f"step_done: no verifier ({answers[0].backend} cannot see the screen)")
+            self._log("done_check", ok=None, reason=f"{answers[0].backend} checker cannot see the screen")
+            return None
         p = answers[0].probability
         self.print(f"step_done p={p:.2f} ({answers[0].backend}, {answers[0].latency_ms:.0f} ms)")
         return p
@@ -2138,7 +2150,11 @@ class Brain:
                 if self.cfg.verify_done and not self.cfg.dry_run and p is None:
                     # The action may have succeeded. A missing verdict is no reason to repeat it.
                     result.status, result.summary = "unverified", summary
-                    result.error = "model said done but step_done returned no verdict"
+                    result.error = (
+                        "model said done but step_done returned no verdict from a checker that sees the screen "
+                        "(the offline checker only guesses; use a decider with vision, "
+                        "e.g. structured:gemini:gemini-3.1-flash-lite)"
+                    )
                     break
                 if p is not None and p < self.cfg.done_threshold:
                     # Verification already waited for the screen. Count this

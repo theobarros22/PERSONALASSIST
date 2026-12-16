@@ -97,6 +97,19 @@ def test_serve_falls_back_to_local_decider(monkeypatch):
     assert "OPENROUTER_API_KEY" in serve_notes(cfg)[0]
 
 
+def test_serve_lets_a_keyed_vision_planner_check_instead_of_guessing(monkeypatch):
+    _clear_keys(monkeypatch)
+    monkeypatch.setenv("GEMINI_API_KEY", "x")
+    cfg = Config(provider="gemini:gemini-3.1-flash-lite", decider="openai:gpt-6-luna")
+    notes = serve_notes(cfg)
+    assert cfg.decider == "structured:gemini:gemini-3.1-flash-lite"
+    assert "using the model itself" in notes[0]
+    no_key = Config(provider="gemini:gemini-3.1-flash-lite", decider="openai:gpt-6-luna")
+    monkeypatch.delenv("GEMINI_API_KEY")
+    serve_notes(no_key)
+    assert no_key.decider == "local"
+
+
 @pytest.mark.parametrize("env", ["OPENAI_API_KEY", "TEST_OPENAI_KEY", None])
 def test_openai_responses_key(monkeypatch, env):
     _clear_keys(monkeypatch)
