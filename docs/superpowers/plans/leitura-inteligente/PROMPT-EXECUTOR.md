@@ -1,6 +1,8 @@
 <!-- Copyright (c) 2026 Freefall contributors | SPDX-License-Identifier: MIT -->
 # Prompt do executor • Leitura Inteligente
 
+> **Documento histórico.** A L1 foi integrada pelo [PR #31](https://github.com/theobarros22/PERSONALASSIST/pull/31). Para continuar, use o [prompt atual do Claude Code](PROMPT-COMPLETO-CLAUDE-CODE-L1.md). As instruções de criação abaixo registram a tarefa original.
+
 Copie a mensagem abaixo para o agente que vai implementar.
 
 ---

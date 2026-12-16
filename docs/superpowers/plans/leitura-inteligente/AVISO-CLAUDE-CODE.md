@@ -1,6 +1,8 @@
 <!-- Copyright (c) 2026 Freefall contributors | SPDX-License-Identifier: MIT -->
 # Aviso de coordenação para o Claude Code
 
+> **Documento histórico.** A L1 foi integrada pelo [PR #31](https://github.com/theobarros22/PERSONALASSIST/pull/31). Para continuar, use o [prompt atual do Claude Code](PROMPT-COMPLETO-CLAUDE-CODE-L1.md). As instruções de criação abaixo registram a tarefa original.
+
 Claude, este é um aviso sobre uma nova frente do [PERSONALASSIST](https://github.com/theobarros22/PERSONALASSIST). Continue trabalhando na sua tarefa atual. Aguarde a atribuição explícita da implementação do leitor para evitar trabalho duplicado.
 
 Estamos planejando o módulo **Leitura Inteligente**. A ideia é transformar textos em uma experiência de escuta que a pessoa controla. Queremos facilitar o estudo de quem tem dificuldade de manter a atenção, inclusive pessoas com TDAH, e oferecer uma experiência operável por teclado e compatível com tecnologias assistivas para pessoas cegas ou com baixa visão.

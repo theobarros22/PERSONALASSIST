@@ -5,7 +5,7 @@
 
 **Arquitetura proposta** — O cliente Rust mantém texto, fila, posição e reprodução no dispositivo. O usuário escolhe a fonte. A leitura literal funciona com o brain desligado. Tradução, explicação e revisão entram como transformações separadas, com consentimento próprio. O cliente Swift e o Linux entram depois da validação do fluxo Windows.
 
-**Estado em 16/12/2026** — Especificação e roteiro de testes. Nenhuma etapa de produto abaixo foi validada por este plano. Referência do código [main em 010d713](https://github.com/theobarros22/PERSONALASSIST/tree/010d7130844b427b4396787f7996e50feb2fe846). Acompanhe pelo [prompt do executor](leitura-inteligente/PROMPT-EXECUTOR.md), pelo [primeiro PR](leitura-inteligente/PR01.md) e pela [matriz de validação](leitura-inteligente/VALIDACAO.md). Se disponível, use `executing-plans` para executar uma etapa por vez.
+**Estado em 16/12/2026** — Especificação e roteiro de testes. Nenhuma etapa de produto abaixo foi validada por este plano. Referência do código [main em 010d713](https://github.com/theobarros22/PERSONALASSIST/tree/010d7130844b427b4396787f7996e50feb2fe846). Acompanhe pelo [prompt atual do Claude Code](leitura-inteligente/PROMPT-COMPLETO-CLAUDE-CODE-L1.md), pelo [primeiro PR](leitura-inteligente/PR01.md) e pela [matriz de validação](leitura-inteligente/VALIDACAO.md). Se disponível, use `executing-plans` para executar uma etapa por vez.
 
 ## Decisão de produto
 
@@ -126,4 +126,4 @@ O piloto exige voz instalada e independe de API paga. Medir latência, memória 
 
 Até L2 o binário é acessado manualmente, fora do instalador. Em L3 disponibilizar em preferências, inicialmente desligado. Desativar deve interromper áudio, invalidar tarefas, liberar atalhos e remover entrada da bandeja sem tocar em credenciais ou marcadores. Dados gravados precisam de exclusão separada e explícita. Reverter o PR do módulo se houver regressão no cliente normal. Não alterar handshake, consentimento ou controle do computador para acomodar o leitor.
 
-**Checkpoint inicial** — L1 pendente. Primeiro experimento real é confirmar a enumeração de vozes e reprodução interrompível no executável desktop. Se o sistema não oferecer voz compatível ou reprodução estável, registrar o erro sem dados do usuário e testar um adaptador nativo alternativo em separado. Só marcar entregas concluídas com os [resultados exigidos](leitura-inteligente/VALIDACAO.md).
+**Retomada após o [PR #31](https://github.com/theobarros22/PERSONALASSIST/pull/31)** — O leitor local já foi integrado em [73d2692](https://github.com/theobarros22/PERSONALASSIST/commit/73d26924cf566e168e7d2a369584a244a3363909). L1 continua aberta para validação. Conferir V05, V06, perda do dispositivo e estabilidade de 30 minutos no [roteiro de testes](leitura-inteligente/VALIDACAO.md). Os testes anteriores estão no PR. A criação do binário e os roteiros de implementação originais ficam como referência histórica.

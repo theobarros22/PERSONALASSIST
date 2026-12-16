@@ -1,20 +1,26 @@
 <!-- Copyright (c) 2026 Freefall contributors | SPDX-License-Identifier: MIT -->
 
+# Leitura Inteligente • Claude Code • Windows L1
+
+A implementação entrou na main pelo [PR #31](https://github.com/theobarros22/PERSONALASSIST/pull/31). Use o bloco abaixo para concluir a validação. A [versão original de implementação](https://github.com/theobarros22/PERSONALASSIST/blob/fce670dd51f0462a56f978abefbd8c9cf69201ea/docs/superpowers/plans/leitura-inteligente/PROMPT-COMPLETO-CLAUDE-CODE-L1.md) fica disponível para consulta.
+
 ```text
-# MISSÃO — IMPLEMENTAR O PERSONALASSIST LEITURA INTELIGENTE
+# MISSÃO — VALIDAR A LEITURA INTELIGENTE L1 DO PERSONALASSIST
 
-Você é o agente executor responsável pela primeira etapa de
-desenvolvimento do módulo de Leitura Inteligente do PERSONALASSIST.
+Trabalhe em português do Brasil. O leitor já está na main.
+Parta do código existente e dos resultados registrados no PR #31.
+https://github.com/theobarros22/PERSONALASSIST/pull/31
 
-Você está autorizado a iniciar a implementação, escrever código,
-criar testes, compilar, corrigir erros e publicar um Pull Request
-independente no GitHub.
+Confirme a revisão atual e execute os testes da L1. Comece pelas
+pendências de V05 (NVDA, escala de 200% e alto contraste) e V06
+(aula em inglês com voz compatível). Verifique também perda do
+dispositivo e reprodução contínua por 30 minutos. Só corrija
+falhas reproduzidas. Não recrie o leitor nem inicie a L2.
 
-Responda sempre em português do Brasil.
-
-Não se limite à elaboração de outro planejamento.
-O planejamento já foi realizado pelo Codex.
-Sua responsabilidade agora é executar.
+O PR #31 registra 36 testes do leitor e um ensaio auditivo em
+pt-BR. Confirme o leitor de tela usado. Separe o que já foi
+relatado das novas medições. Sem testador ou voz adequada,
+documente o impedimento e prossiga com os demais casos.
 
 --------------------------------------------------
 1. REPOSITÓRIO E DOCUMENTAÇÃO OBRIGATÓRIA
@@ -29,7 +35,7 @@ https://github.com/theobarros22/PERSONALASSIST/pull/30
 BRANCH DA DOCUMENTAÇÃO
 docs/intelligent-reading
 
-COMMIT DA DOCUMENTAÇÃO
+COMMIT DO PLANO ORIGINAL (referência histórica)
 6be571fb9e95232e9d82ccbc320071c1bd248438
 
 Leia integralmente os documentos abaixo antes de começar.
@@ -49,8 +55,10 @@ https://github.com/theobarros22/PERSONALASSIST/blob/6be571fb9e95232e9d82ccbc3200
 05. CONTEXTO E COORDENAÇÃO ENTRE AGENTES
 https://github.com/theobarros22/PERSONALASSIST/blob/6be571fb9e95232e9d82ccbc320071c1bd248438/docs/superpowers/plans/leitura-inteligente/AVISO-CLAUDE-CODE.md
 
-O quinto documento é um aviso anterior de coordenação.
-Este prompt constitui a atribuição explícita para iniciar L1.
+Use as versões da main em docs/superpowers/plans/ para o trabalho
+atual. Os cinco links acima preservam o contexto do primeiro PR.
+O aviso de coordenação e as etapas de criação são históricos.
+Siga as instruções atuais de validação e registre as evidências.
 
 --------------------------------------------------
 2. VISÃO DO PRODUTO
@@ -106,7 +114,7 @@ Queremos que futuramente ele possa solicitar:
 
 Essa é a visão completa do produto.
 
-Nesta primeira entrega, implemente exclusivamente a base local
+Nesta revisão, valide exclusivamente a base local
 de leitura e reprodução de textos.
 
 --------------------------------------------------
@@ -127,6 +135,11 @@ Preserve a arquitetura existente e a licença MIT.
 
 Antes de desenvolver, estude principalmente:
 
+- clients/windows/README.md
+- clients/windows/src/bin/reader.rs
+- clients/windows/src/reader/mod.rs
+- clients/windows/src/reader/voice.rs
+- clients/windows/src/reader/window.rs
 - clients/windows/Cargo.toml
 - clients/Cargo.toml
 - clients/windows/src/lib.rs
@@ -165,7 +178,7 @@ Antes de editar qualquer arquivo:
 
 BRANCH SUGERIDA
 
-feat/reader-local-windows
+test/reader-l1-windows
 
 Não utilize a branch de documentação como base de código.
 Consulte os documentos diretamente pelo GitHub enquanto
@@ -183,7 +196,7 @@ Ponytail quando estiverem disponíveis.
 6. PRIMEIRA ETAPA — L1
 --------------------------------------------------
 
-Implemente o primeiro leitor funcional para Windows.
+Valide o leitor Windows existente nos cenários abaixo.
 
 Nome técnico do executável:
 
@@ -222,7 +235,7 @@ com interface gráfica, utilizável por uma pessoa comum.
 
 Priorize tecnologias nativas do Windows.
 
-Investigue e valide inicialmente:
+Confira as APIs já usadas pelo leitor:
 
 Windows.Media.SpeechSynthesis.SpeechSynthesizer
 
@@ -272,7 +285,7 @@ Não instalar vozes ou ativar serviços externos sem autorização.
 8. MOTOR DE PROCESSAMENTO DE TEXTO
 --------------------------------------------------
 
-Implemente um componente responsável por:
+Valide o componente existente quanto a:
 
 - Normalização segura do texto.
 - Segmentação em parágrafos.
@@ -295,14 +308,14 @@ de acessibilidade como limite do leitor.
 
 Não altere essa proteção existente.
 
-Implemente a segmentação de trechos longos com limites seguros
+Verifique a segmentação de trechos longos com limites seguros
 e mantenha a correspondência necessária para o destaque visual.
 
 --------------------------------------------------
 9. MOTOR DE REPRODUÇÃO
 --------------------------------------------------
 
-Implemente uma máquina de estados equivalente a:
+Confira as transições da máquina de estados existente:
 
 VAZIO
 PRONTO
@@ -340,7 +353,7 @@ adicional se as medições demonstrarem necessidade.
 10. INTERFACE GRÁFICA E EXPERIÊNCIA DO USUÁRIO
 --------------------------------------------------
 
-Crie uma interface nativa, limpa, moderna e acessível.
+Avalie a acessibilidade e a clareza da janela nativa existente.
 
 Priorize facilidade de utilização e baixa carga cognitiva.
 
@@ -400,7 +413,7 @@ que desviem a atenção do conteúdo.
 Este módulo terá como público pessoas com diferentes
 necessidades de acessibilidade.
 
-Implemente desde o início:
+Verifique cada item e registre os resultados:
 
 - Navegação pelo teclado.
 - Ordem lógica de Tab.
@@ -424,7 +437,7 @@ Não registre atalhos globais nesta primeira versão.
 12. ORGANIZAÇÃO SUGERIDA DO CÓDIGO
 --------------------------------------------------
 
-Utilize inicialmente a seguinte organização:
+Localize a implementação existente nesta estrutura:
 
 clients/windows/
 ├── Cargo.toml
@@ -519,26 +532,25 @@ ETAPA A
 Inspeção do código, dependências e testes de referência.
 
 ETAPA B
-Criação do executável e estrutura mínima.
+Compilação do executável existente em Release.
 
 ETAPA C
-Testes automatizados do processamento de texto antes
-da implementação definitiva.
+Execução dos testes automatizados já existentes.
 
 ETAPA D
-Implementação da segmentação e validação de conteúdo.
+Verificação da segmentação e validação de conteúdo.
 
 ETAPA E
-Testes e implementação do controlador de reprodução.
+Testes do controlador de reprodução.
 
 ETAPA F
 Validação das vozes nativas do Windows e produção de áudio.
 
 ETAPA G
-Implementação da interface gráfica.
+Validação da janela por teclado e com leitores de tela.
 
 ETAPA H
-Integração da interface com o motor de reprodução.
+Verificação da integração da interface com o motor de reprodução.
 
 ETAPA I
 Testes funcionais, acessibilidade, estabilidade e desempenho.
@@ -591,6 +603,10 @@ sintéticos e evitar interação com teclado e mouse reais.
 17. COMANDOS DE VERIFICAÇÃO
 --------------------------------------------------
 
+Antes de rodar testes em PowerShell, pare se o E2E real estiver ativo.
+
+if ($env:FREEFALL_WINDOWS_E2E -eq '1') { throw 'E2E de desktop ativo' }
+
 Execute na raiz do repositório, adaptando o ambiente conforme
 as instruções atuais do projeto.
 
@@ -618,7 +634,13 @@ Compilação final:
 
 cargo build --release --locked --manifest-path clients/Cargo.toml -p freefall-windows --bin freefall-reader
 
-Execução:
+Diagnósticos do executável compilado (ajuste se CARGO_TARGET_DIR
+estiver definido). --medir roda sem som e mede tempos da API.
+
+.\clients\target\release\freefall-reader.exe --vozes
+.\clients\target\release\freefall-reader.exe --medir
+
+Execução interativa com testador:
 
 cargo run --locked --manifest-path clients/Cargo.toml -p freefall-windows --bin freefall-reader
 
@@ -703,7 +725,7 @@ L8 — Tutor, explicações e revisão de conteúdo.
 L9 — Biblioteca, audiolivros, MP3 e podcasts.
 L10 — Paridade com macOS e Linux.
 
-Implemente somente L1 nesta rodada.
+Restrinja as verificações e eventuais correções à L1.
 
 Evite antecipar dependências ou abstrações desnecessárias
 para funcionalidades futuras.
@@ -724,8 +746,8 @@ Ao finalizar, entregue:
 8. Limitações conhecidas.
 9. Pendências de validação manual.
 10. Documentação atualizada.
-11. Branch publicada no GitHub.
-12. Pull Request independente para a main.
+11. Branch própria se houver alterações de código ou documentação.
+12. PR separado para a main se houver diff. Não abra PR vazio.
 13. Checkpoint técnico para continuidade da etapa L2.
 
 Não versione executáveis e artefatos de compilação no Git
@@ -737,7 +759,7 @@ Não faça push diretamente na main.
 Não faça merge automático.
 Não altere branches de outros agentes.
 
-Se houver validações obrigatórias pendentes, abra o PR
+Se houver mudanças e validações obrigatórias pendentes, abra o PR
 como rascunho e explique exatamente o que falta.
 
 --------------------------------------------------
@@ -768,8 +790,8 @@ INSTRUÇÃO FINAL
 
 Comece agora.
 
-Leia a documentação, examine o repositório e execute a
-primeira etapa até obter o leitor Windows funcional.
+Examine a implementação da main e entregue evidência por caso.
+Teste qualquer correção e registre o que ainda depender de validação.
 
 Você possui autonomia para resolver problemas técnicos
 dentro do escopo definido.

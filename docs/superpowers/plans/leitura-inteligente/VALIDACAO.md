@@ -3,7 +3,7 @@
 
 [Plano](../2026-12-16-leitura-inteligente.md) · [Primeiro PR](PR01.md) · [Prompt](PROMPT-EXECUTOR.md)
 
-**Situação inicial** — Todos os casos a seguir estão pendentes. Cada PR registra resultados da sua etapa e repete os casos anteriores afetados. Indicar por caso se passou, falhou, foi bloqueado ou não foi executado. Registrar ambiente, SHA, método e resultado observado. Testes automáticos usam fontes sintéticas, sem rede, captura ou injeção de entrada. Casos manuais são executados pela pessoa no dispositivo. Não publicar trechos privados, imagens da aula, conteúdo protegido, histórico ou dados pessoais.
+**Situação após o [PR #31](https://github.com/theobarros22/PERSONALASSIST/pull/31)** — A L1 está na main. O PR registra testes automatizados e uso em pt-BR. Verificar especialmente V05 (NVDA, escala de 200% e alto contraste), V06 (aula em inglês), desconexão do dispositivo e reprodução por 30 minutos. Usar o [prompt atual](PROMPT-COMPLETO-CLAUDE-CODE-L1.md) e registrar apenas resultados observados. Cada PR registra resultados da sua etapa e repete os casos anteriores afetados. Indicar por caso se passou, falhou, foi bloqueado ou não foi executado. Registrar ambiente, SHA, método e resultado observado. Testes automáticos usam fontes sintéticas, sem rede, captura ou injeção de entrada. Casos manuais são executados pela pessoa no dispositivo. Não publicar trechos privados, imagens da aula, conteúdo protegido, histórico ou dados pessoais.
 
 ## Matriz de aceite
 
