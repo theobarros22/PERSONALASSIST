@@ -11,6 +11,20 @@ freefall-windows [--brain ws://127.0.0.1:8765/v1/session]
 freefall-windows --fake ...      # fake backends, any OS: nothing captured or touched
 ```
 
+**Tray app (push to talk).** `freefall-windows --tray [--mode MODE]
+[--brain URL]` puts an icon in the notification area. Hold **Ctrl+Space**,
+say what you want and let go: the recording runs as one request, in its own
+`freefall-windows --voice-file` process (the same command line as above,
+with its capture disclosure, consent overlay and Esc twice), and the reply,
+or the reason it failed, comes back as a notification. A tap under 300 ms is
+ignored and one request runs at a time. Right-click the icon to pick the
+mode (Background by default, as on macOS) or quit. If nothing answers at a
+loopback brain URL, the tray starts the brain once, with `FREEFALL_PYTHON`,
+the installer's `brain\python\python.exe`, or a checkout's
+`.venv\Scripts\python.exe`, logs it to `%LOCALAPPDATA%\Freefall\brain.log`,
+and stops it on Quit. Model keys come from the environment the tray starts
+in, as with `freefall serve`.
+
 **Voice.** `--listen 15` opens the default microphone, records your request
 for up to 15 seconds (Enter sends sooner) and closes it again; the client
 says when the microphone is on and off. `--voice-file` sends a WAV file
