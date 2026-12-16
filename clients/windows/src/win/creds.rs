@@ -36,8 +36,17 @@ pub fn read(env: &str) -> Result<Option<String>, String> {
             }
             return Err(format!("Credential Manager: {e}"));
         }
+        if cred.is_null() {
+            return Err("Credential Manager returned no credential".into());
+        }
         let c = &*cred;
-        let bytes = std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize).to_vec();
+        // A credential saved with no secret has a null blob: from_raw_parts
+        // needs a non-null pointer even for zero bytes.
+        let bytes = if c.CredentialBlob.is_null() || c.CredentialBlobSize == 0 {
+            Vec::new()
+        } else {
+            std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize).to_vec()
+        };
         CredFree(cred as *const _);
         String::from_utf8(bytes)
             .map(Some)
