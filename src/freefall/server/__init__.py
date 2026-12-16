@@ -197,14 +197,19 @@ def _publish_session_token(path, token):
             system = Path(os.environ["SystemRoot"]) / "System32"
             owner = subprocess.check_output(
                 [system / "whoami.exe", "/user", "/fo", "csv", "/nh"],
-                text=True, timeout=10, stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=10,
+                stderr=subprocess.DEVNULL,
                 creationflags=subprocess.CREATE_NO_WINDOW,
             )
             sid = next(csv.reader(owner.splitlines()))[1]
             subprocess.run(
                 [system / "icacls.exe", tmp, "/inheritance:r", "/grant:r", f"*{sid}:F"],
-                check=True, timeout=10, stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW,
+                check=True,
+                timeout=10,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=subprocess.CREATE_NO_WINDOW,
             )
         with tmp.open("w", encoding="ascii") as file:
             file.write(token)
@@ -230,8 +235,14 @@ async def session_listener(hub, host, port, directory):
         return None
 
     async with listen(
-        hub.websocket, host, port, max_size=8 << 20, origins=[None],
-        logger=ws_logger(), process_request=authenticate, start_serving=False,
+        hub.websocket,
+        host,
+        port,
+        max_size=8 << 20,
+        origins=[None],
+        logger=ws_logger(),
+        process_request=authenticate,
+        start_serving=False,
     ) as listener:
         actual_port = listener.sockets[0].getsockname()[1]
         token_path = directory / f"session-{actual_port}.token"
