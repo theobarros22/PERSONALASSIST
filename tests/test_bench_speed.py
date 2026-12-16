@@ -117,7 +117,9 @@ def test_trace_runs_offline_through_the_real_wire(bench, tmp_path, monkeypatch):
     search, answer, scroll = results["search"][0], results["answer"][0], results["scroll"][0]
     for r in (search, answer, scroll):
         assert r["ok"], r
-        assert 0 < r["endpoint_ms"] < r["feedback_ms"] <= r["done_ms"], r
+        # <=, not <: time.monotonic() on Windows ticks about every 15.6 ms,
+        # so the endpoint and the first feedback can land on the same tick.
+        assert 0 < r["endpoint_ms"] <= r["feedback_ms"] <= r["done_ms"], r
     assert search["feedback_ms"] < search["action_ms"] and search["planner_turns"] >= 1
     assert answer["action_ms"] is None and answer["feedback_ms"] <= answer["answer_ms"]
     assert scroll["planner_turns"] == 0 and scroll["action_ms"] is not None
