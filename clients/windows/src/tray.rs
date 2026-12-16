@@ -27,11 +27,14 @@ pub const RUN_SECONDS: u64 = 120;
 /// the message stays readable before its console closes.
 pub const KEY_PROMPT_FROM_TRAY: &str = "FREEFALL_KEY_PROMPT_FROM_TRAY";
 
-/// The tray's command line: `--tray [--brain URL] [--mode MODE]`.
+/// The tray's command line: `--tray [--brain URL] [--mode MODE] [--provider NAME]`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrayArgs {
     pub brain: String,
     pub mode: Mode,
+    /// The model for this run (a shortcut can pin one); None: the one last
+    /// picked in the Model menu.
+    pub provider: Option<&'static crate::providers::Provider>,
 }
 
 /// None when `args` is not a tray command line (no `--tray`).
@@ -44,6 +47,7 @@ pub fn parse_tray_args(args: &[String]) -> Option<Result<TrayArgs, String>> {
         // The tray acts in the app you are in without moving your pointer,
         // as the macOS app does by default.
         mode: Mode::Background,
+        provider: None,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -56,8 +60,13 @@ pub fn parse_tray_args(args: &[String]) -> Option<Result<TrayArgs, String>> {
                     .map(|m| t.mode = m)
                     .ok_or("mode is dry-run, background, guide or drive".to_string())
             }),
+            "--provider" => value().and_then(|v| {
+                crate::providers::find(&v)
+                    .map(|p| t.provider = Some(p))
+                    .ok_or(format!("unknown provider {v}"))
+            }),
             other => Err(format!(
-                "unknown argument {other} (tray: --tray [--brain URL] [--mode MODE])"
+                "unknown argument {other} (tray: --tray [--brain URL] [--mode MODE] [--provider NAME])"
             )),
         };
         if let Err(e) = r {
@@ -256,6 +265,12 @@ mod tests {
         assert!(parse_tray_args(&s(&["--tray", "--mode", "fly"])).unwrap().is_err());
         assert!(parse_tray_args(&s(&["--tray", "--text", "hi"])).unwrap().is_err());
         assert!(parse_tray_args(&s(&["--tray", "--brain"])).unwrap().is_err());
+        let t = parse_tray_args(&s(&["--tray", "--provider", "anthropic"]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(t.provider.map(|p| p.name), Some("Anthropic"));
+        assert_eq!(parse_tray_args(&s(&["--tray"])).unwrap().unwrap().provider, None);
+        assert!(parse_tray_args(&s(&["--tray", "--provider", "nope"])).unwrap().is_err());
     }
 
     #[test]
@@ -287,6 +302,7 @@ mod tests {
         let t = TrayArgs {
             brain: "ws://127.0.0.1:8765/v1/session".into(),
             mode: Mode::Background,
+            provider: None,
         };
         let a = run_args(&t, Path::new("C:/tmp/r.wav"));
         let parsed = freefall_client_core::runner::parse_args(&a).unwrap();

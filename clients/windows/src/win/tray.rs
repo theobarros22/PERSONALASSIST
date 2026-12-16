@@ -115,6 +115,9 @@ pub fn run(args: TrayArgs) -> Result<(), String> {
         RegisterHotKey(Some(hwnd), HOTKEY_ID, MOD_CONTROL | MOD_NOREPEAT, VK_SPACE.0 as u32).map_err(|e| {
             format!("Ctrl+Space is taken by another program (or another Freefall tray is running): {e}")
         })?;
+        let provider = args
+            .provider
+            .unwrap_or_else(|| providers::chosen(saved_provider().as_deref()));
         let mut app = App {
             hwnd,
             args,
@@ -124,7 +127,7 @@ pub fn run(args: TrayArgs) -> Result<(), String> {
             recorder: None,
             done: Arc::new(Mutex::new(None)),
             brain: None,
-            provider: providers::chosen(saved_provider().as_deref()),
+            provider,
         };
         icon(&app, NIM_ADD, None);
         let started = start_brain(&mut app);
