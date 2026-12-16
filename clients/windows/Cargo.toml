@@ -17,6 +17,13 @@ path = "src/main.rs"
 name = "freefall-fixture"
 path = "src/bin/fixture.rs"
 
+# Leitura Inteligente L1: a local reader. Paste a text, pick an installed
+# voice, listen sentence by sentence. Windows speech only, no network, no
+# brain. On other OSes it only says so; its pure logic is tested everywhere.
+[[bin]]
+name = "freefall-reader"
+path = "src/bin/reader.rs"
+
 [dependencies]
 freefall-client-core.workspace = true
 
@@ -28,10 +35,15 @@ freefall-client-core.workspace = true
 version = "=0.62.2"
 features = [
     "Foundation",
+    "Foundation_Collections",
     "Graphics",
     "Graphics_Capture",
     "Graphics_DirectX",
     "Graphics_DirectX_Direct3D11",
+    "Media_Core",
+    "Media_Playback",
+    "Media_SpeechSynthesis",
+    "Storage_Streams",
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",
@@ -58,6 +70,7 @@ features = [
     "Win32_System_WinRT_Direct3D11",
     "Win32_System_WinRT_Graphics_Capture",
     "Win32_UI_Accessibility",
+    "Win32_UI_Controls",
     "Win32_UI_HiDpi",
     "Win32_UI_Shell",
     "Win32_UI_Input_KeyboardAndMouse",
