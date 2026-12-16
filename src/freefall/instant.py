@@ -537,16 +537,17 @@ def match(
 # request ambiguous even when an application happens to expose such a name.
 _LABEL_CLICK = re.compile(
     r"^(?:click(?:\s+on)?|clique\s+em|clique\s+no|clique\s+na|"
-    r"aperte\s+o\s+bot[a\u00e3]o|press\s+the\s+button)\s+(.+)$", re.I
+    r"aperte\s+o\s+bot[a\u00e3]o|press\s+the\s+button)\s+(.+)$",
+    re.I,
 )
 _LABEL_TASK = re.compile(r"\b(?:and|then|e|ent\u00e3o|entao|depois)\b|[,;:!?\n\r]", re.I)
-_CLICK_ROLES = frozenset({"button", "checkbox", "radiobutton", "menuitem", "menubutton",
-                          "popupbutton", "link", "disclosuretriangle", "tab"})
+_CLICK_ROLES = frozenset(
+    {"button", "checkbox", "radiobutton", "menuitem", "menubutton", "popupbutton", "link", "disclosuretriangle", "tab"}
+)
 
 
 def _label_key(value: str) -> str:
-    return "".join(c for c in unicodedata.normalize("NFD", value.strip().casefold())
-                   if unicodedata.category(c) != "Mn")
+    return "".join(c for c in unicodedata.normalize("NFD", value.strip().casefold()) if unicodedata.category(c) != "Mn")
 
 
 def exact_label_click(text: str, table, frame, *, enabled: bool = False) -> Intent | None:
@@ -561,9 +562,11 @@ def exact_label_click(text: str, table, frame, *, enabled: bool = False) -> Inte
     name = _label_key(m[1])
     if not name:
         return None
-    matches = [n for n, el in table.elements.items()
-               if el.get("enabled") is not False and element_role(el) in _CLICK_ROLES
-               and _label_key(element_name(el)) == name]
+    matches = [
+        n
+        for n, el in table.elements.items()
+        if el.get("enabled") is not False and element_role(el) in _CLICK_ROLES and _label_key(element_name(el)) == name
+    ]
     return Intent("label_click", text=str(matches[0])) if len(matches) == 1 else None
 
 

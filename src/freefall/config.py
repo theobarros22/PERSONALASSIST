@@ -384,7 +384,11 @@ def _apply(cfg: Config, data: dict[str, Any]) -> None:
             else:
                 cfg.base_urls.update(value)
         elif key == "instant":
-            if not isinstance(value, dict) or set(value) - {"exact_label_click"} or ("exact_label_click" in value and type(value["exact_label_click"]) is not bool):
+            if (
+                not isinstance(value, dict)
+                or set(value) - {"exact_label_click"}
+                or ("exact_label_click" in value and type(value["exact_label_click"]) is not bool)
+            ):
                 raise ValueError("config instant.exact_label_click must be a boolean")
             cfg.instant.update(value)
         elif key == "ollama":
