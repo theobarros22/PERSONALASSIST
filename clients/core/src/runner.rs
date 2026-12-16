@@ -153,6 +153,9 @@ pub struct RunHooks {
     /// most the given time, or less when the user sends sooner. None where
     /// the client has no microphone backend.
     pub microphone: Option<Microphone>,
+    /// The overlay that draws the v1 marks (circle, arrow, highlight,
+    /// clear). None: they are acknowledged as no input.
+    pub marks: Option<Box<dyn crate::backend::MarkLayer>>,
 }
 
 /// Records one spoken request (PCM16 24 kHz mono, see [`crate::audio`]).
@@ -201,6 +204,7 @@ impl RunHooks {
             user_events: Box::new(Vec::new),
             microphone: None,
             consent: None,
+            marks: None,
         }
     }
 }
@@ -279,6 +283,9 @@ pub fn run_with_output(
     c.set_user_monitor(user_events);
     if let Some(ui) = ui {
         c.set_consent(ui);
+    }
+    if let Some(layer) = hooks.marks {
+        c.set_marks(layer);
     }
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));
