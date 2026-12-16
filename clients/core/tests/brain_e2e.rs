@@ -182,6 +182,54 @@ fn the_binaries_runner_finishes_the_demo() {
 }
 
 #[test]
+fn a_spoken_request_from_a_wav_file_becomes_the_task() {
+    // The fake brain transcribes any speech as "search" (stt fake:search);
+    // the scripted model then runs its demo for it.
+    let Some(b) = brain() else { return };
+    let wav = repo().join("tests/fixtures/voice/en_open_type.wav");
+    let args: Vec<String> = ["--fake", "--brain", &b.url, "--seconds", "20", "--voice-file"]
+        .iter()
+        .map(|s| s.to_string())
+        .chain([wav.to_string_lossy().into_owned()])
+        .collect();
+    let a = freefall_client_core::runner::parse_args(&args).unwrap();
+    let out = freefall_client_core::runner::run("freefall-test/0.1", &a, fakes::backends(None).0).unwrap();
+    assert!(
+        out[0].starts_with("voice: ") && out[0].ends_with("en_open_type.wav"),
+        "{out:?}"
+    );
+    assert!(out[1].starts_with("session s_"), "{out:?}");
+    assert!(out.iter().any(|l| l.starts_with("say: ")), "{out:?}");
+}
+
+#[test]
+fn silence_is_an_audio_error_not_a_timeout() {
+    let Some(b) = brain() else { return };
+    let wav = repo().join("tests/fixtures/voice/silence.wav");
+    let args: Vec<String> = ["--fake", "--brain", &b.url, "--seconds", "20", "--voice-file"]
+        .iter()
+        .map(|s| s.to_string())
+        .chain([wav.to_string_lossy().into_owned()])
+        .collect();
+    let a = freefall_client_core::runner::parse_args(&args).unwrap();
+    let start = Instant::now();
+    let err = freefall_client_core::runner::run("freefall-test/0.1", &a, fakes::backends(None).0).unwrap_err();
+    assert!(err.starts_with("voice: "), "{err}");
+    assert!(
+        start.elapsed() < Duration::from_secs(15),
+        "the brain's audio error ends the wait"
+    );
+}
+
+#[test]
+fn listen_without_a_microphone_fails_before_connecting() {
+    // No brain needed: the request is read before anything is shared.
+    let a = freefall_client_core::runner::parse_args(&["--fake".into(), "--listen".into(), "5".into()]).unwrap();
+    let err = freefall_client_core::runner::run("freefall-test/0.1", &a, fakes::backends(None).0).unwrap_err();
+    assert!(err.contains("no microphone backend"), "{err}");
+}
+
+#[test]
 fn the_runner_stops_on_escape_twice_from_the_monitor() {
     let Some(b) = brain() else { return };
     let args: Vec<String> = [
@@ -210,6 +258,7 @@ fn the_runner_stops_on_escape_twice_from_the_monitor() {
             polls += 1;
             if polls == 2 { vec![esc(1.0), esc(1.3)] } else { vec![] }
         }),
+        microphone: None,
         consent: None,
     };
     let out = freefall_client_core::runner::run_with("freefall-test/0.1", &a, fakes::backends(None).0, hooks).unwrap();
