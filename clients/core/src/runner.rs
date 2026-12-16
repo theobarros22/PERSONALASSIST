@@ -8,11 +8,14 @@
 //! Dry-run is the default. `--fake` uses the fake backends (fixture frame,
 //! scripted accessibility tree, input recorder): nothing on this machine is
 //! captured or touched. Without `--fake` the OS backends are used once they
-//! exist. A headless client denies every confirmation.
+//! exist. A client without a consent UI denies every confirmation and
+//! refuses drive mode; with one (the Windows overlay), drive needs the
+//! user's yes on screen before the session starts.
 
 use std::time::{Duration, Instant};
 
 use crate::backend::Backends;
+use crate::consent::{self, Consent};
 use crate::fakes;
 use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
@@ -52,17 +55,10 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
     }
-    // TODO(drive): drive stays refused until (1) a consent flow exists and
-    // (2) the drive fixes from the #55 review have run on a real Windows
-    // desktop: held keys left out of the modifier guard and released on Esc
-    // twice, takeover, a cut-short SendInput and exit (plan::Held,
-    // Input::release_all, Client's Drop); takeover firing while a batch runs
-    // (Client::poll_user before every command); drive points and keys
-    // refused outside the target in Private mode (keys::require_on_target).
-    // All are built and tested with fakes; none has run on Windows yet.
-    if a.mode == Mode::Drive {
-        return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
-    }
+    // Drive: the drive fixes from the #55 review (held keys, takeover while a
+    // batch runs, Private-mode target checks) passed the real-desktop e2e on
+    // Windows 11 (tests/e2e_windows.rs, 2026-12-16). The consent is asked on
+    // screen in run_with_output; a run without a consent UI refuses drive there.
     if a.text.as_ref().is_some_and(|text| text.trim().is_empty()) {
         return Err("--text needs a non-empty request".into());
     }
@@ -126,17 +122,24 @@ pub struct RunHooks {
     /// between brain messages and before every command (Esc twice stops
     /// everything, other input takes over).
     pub user_events: UserMonitor,
+    /// The on-screen consent UI (drive mode, confirmations). None: drive is
+    /// refused and every confirmation is denied.
+    pub consent: Option<Box<dyn Consent>>,
 }
 
 impl RunHooks {
-    /// The hooks of a `--fake` run: the fake target and no user input.
+    /// The hooks of a `--fake` run: the fake target, no user input, no consent UI.
     pub fn fake() -> Self {
         RunHooks {
             target: FAKE_TARGET,
             user_events: Box::new(Vec::new),
+            consent: None,
         }
     }
 }
+
+pub const DRIVE_REFUSED: &str = "drive mode needs a consent UI, which this headless client does not have";
+pub const DRIVE_DECLINED: &str = "drive mode was not allowed: nothing was shared and nothing was touched";
 
 /// Connect, send one request, answer the brain until the task ends or time is up.
 /// A timeout or a task the brain stopped is an error; its lines are dropped
@@ -165,6 +168,9 @@ pub fn run_with_output(
     if a.text.is_some() && a.seconds == 0 {
         return Err(TASK_TIMEOUT.into());
     }
+    if a.mode == Mode::Drive && hooks.consent.is_none() {
+        return Err(DRIVE_REFUSED.into());
+    }
     let mut cfg = ClientConfig::new(client_name);
     cfg.mode = a.mode;
     if let Some(name) = &a.private {
@@ -185,9 +191,25 @@ pub fn run_with_output(
             name: name.clone(),
         };
     }
+    let mut user_events = hooks.user_events;
+    let mut ui = hooks.consent;
+    // Asked before connecting (the brain does not wait for a slow answer) and
+    // before the first frame: a no shares nothing. session.create carries it.
+    if a.mode == Mode::Drive {
+        let yes = ui
+            .as_mut()
+            .is_some_and(|ui| consent::ask_drive(ui.as_mut(), &mut user_events));
+        if !yes {
+            return Err(DRIVE_DECLINED.into());
+        }
+        cfg.drive_consent = true;
+    }
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
-    c.set_user_monitor(hooks.user_events);
+    c.set_user_monitor(user_events);
+    if let Some(ui) = ui {
+        c.set_consent(ui);
+    }
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));
     c.capture_once()?;
@@ -195,10 +217,16 @@ pub fn run_with_output(
         None => Ok(()), // a connection check
         Some(text) => {
             c.send_text(text)?;
+            c.consent_status("thinking", "");
             let start = Instant::now();
             wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed())
         }
     };
+    match (&outcome, c.stopped()) {
+        (_, true) => c.consent_status("stopped", ""),
+        (Ok(()), false) => c.consent_status("done", ""),
+        (Err(e), false) => c.consent_status("error", e),
+    }
     // Exit: let go of anything the agent still holds (the Drop does it too,
     // for error paths; this one reports what was released).
     let released = c.release_input();
@@ -316,14 +344,21 @@ mod tests {
     }
 
     #[test]
-    fn dry_run_is_the_default_and_drive_is_refused() {
+    fn dry_run_is_the_default_and_drive_needs_a_consent_ui() {
         let a = parse_args(&s(&["--fake", "--text", "hi"])).unwrap();
         assert_eq!(
             (a.mode, a.fake, a.brain.as_str()),
             (Mode::DryRun, true, DEFAULT_BRAIN_URL)
         );
         assert!(parse_args(&s(&["--text", "  "])).is_err());
-        assert!(parse_args(&s(&["--mode", "drive"])).is_err());
+        // Drive parses; it is refused at run time without a consent UI.
+        assert_eq!(parse_args(&s(&["--mode", "drive"])).unwrap().mode, Mode::Drive);
+        let drive = parse_args(&s(&["--fake", "--mode", "drive", "--text", "hi"])).unwrap();
+        let backends = fakes::backends(None).0;
+        assert_eq!(
+            run_with_output("test", &drive, backends, RunHooks::fake(), |_| {}),
+            Err(DRIVE_REFUSED.into())
+        );
         assert!(parse_args(&s(&["--mode"])).is_err());
         assert!(parse_args(&s(&["--bogus"])).is_err());
         assert_eq!(

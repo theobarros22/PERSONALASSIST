@@ -6,7 +6,7 @@ WebSocket like the macOS app does.
 
 ```
 freefall-windows [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
-                 [--mode dry-run|background|guide] [--private APP] [--seconds N]
+                 [--mode dry-run|background|guide|drive] [--private APP] [--seconds N]
 freefall-windows --fake ...      # fake backends, any OS: nothing captured or touched
 ```
 
@@ -56,11 +56,30 @@ has focus: Windows does not pass input meant for an elevated window to a
 non-elevated process's hooks. Click a normal window first, or close the
 terminal running `freefall-windows`. The client says so before the first frame.
 
-Drive mode needs a consent UI the headless binary does not have, so
-`freefall-windows` refuses `--mode drive` today (TODO in
-`clients/core/src/runner.rs`). The drive fixes above are tested with fakes on
-any OS and, on the Windows runner, by `tests/e2e_windows.rs`; none has run on
-a real desktop yet.
+## Consent: drive mode and confirmations
+
+An on-screen overlay asks before the agent uses your real mouse and keyboard.
+It is one click-through, topmost window that never takes focus and is left
+out of screen capture, so the brain never sees it. It shows the agent's own
+pointer with a small tag ("Clicking", "Typing", "Needs your OK", "Done") and,
+when a question is waiting, a card with **Approve** and **Deny**.
+
+- `--mode drive` asks once, before anything is shared: "Let Freefall use your
+  mouse and keyboard until this run ends?" No answer in 30 seconds, Deny or
+  Esc twice ends the run with nothing shared and nothing touched.
+- Each risky step the brain flags (`confirm.request`: sending, deleting,
+  paying, signing in) shows its summary on the card. The wait is the brain's
+  countdown, at most 10 seconds as on macOS. Anything but Approve is no.
+- While a question is up, moving the mouse to the card and clicking it is the
+  answer, not a takeover; Esc twice still stops everything.
+
+The overlay is `src/win/overlay` (drawing vendored from
+[carbongotfound/reach](https://github.com/carbongotfound/reach), MIT, see
+[THIRD_PARTY.md](THIRD_PARTY.md)); what it decides is `src/consent_ui.rs`,
+tested on any OS. The drive fixes above passed `tests/e2e_windows.rs` on a
+real Windows 11 desktop (2026-12-16). The overlay itself has not been run on
+a real desktop yet: it compiles for Windows and its decisions are tested
+with fakes.
 
 The session sends `platform: "windows"` in `session.create`, so the brain plans
 ctrl shortcuts (`cmd` is the Windows key there), the safety gate confirms
