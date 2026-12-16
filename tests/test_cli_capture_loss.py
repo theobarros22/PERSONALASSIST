@@ -64,7 +64,11 @@ def test_capture_loss(monkeypatch, tmp_path, capsys, when):
     monkeypatch.setattr(displays, "pick_display", lambda _: display)
     monkeypatch.setattr(displays, "cursor_position", lambda: (0, 0))
     monkeypatch.setattr(backends, "make_backend", lambda *_: SimpleNamespace(name="fake", grab=grab))
-    cfg = Config(provider="fake:demo", decider="local", fps=100, runs_dir=str(tmp_path), data_dir=str(tmp_path))
+    # heartbeat_s: the frames never change, so with the default 2 s heartbeat a
+    # slow start (a cold Windows runner) keeps a second frame before turn 1.
+    cfg = Config(
+        provider="fake:demo", decider="local", fps=100, heartbeat_s=60, runs_dir=str(tmp_path), data_dir=str(tmp_path)
+    )
     monkeypatch.setattr(cli, "load_config", lambda *_: cfg)
     rc = cli.main(["run", "--text", "test", "--no-tap"])
     output = capsys.readouterr().out
