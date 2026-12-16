@@ -140,7 +140,13 @@ pub fn settings_file(dir: &Path) -> std::path::PathBuf {
 /// that cannot be in an API key is refused. The key itself is never echoed
 /// back in an error.
 pub fn clean_key(raw: &str) -> Result<String, String> {
-    let k = raw.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+    // A pipe from PowerShell starts with a byte order mark, and text copied
+    // from a web page can carry zero-width characters: neither is the key.
+    let visible: String = raw
+        .chars()
+        .filter(|c| !matches!(c, '\u{feff}' | '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{2060}'))
+        .collect();
+    let k = visible.trim().trim_matches(|c| c == '"' || c == '\'').trim();
     if k.is_empty() {
         return Err("no key was entered".into());
     }
@@ -243,6 +249,10 @@ mod tests {
     fn pasted_keys_are_cleaned_and_never_echoed() {
         assert_eq!(
             clean_key("  \"sk-test-1234567890abcd\"\r\n").unwrap(),
+            "sk-test-1234567890abcd"
+        );
+        assert_eq!(
+            clean_key("\u{feff}sk-test-1234567890abcd\u{200b}\n").unwrap(),
             "sk-test-1234567890abcd"
         );
         assert!(clean_key("").is_err());
